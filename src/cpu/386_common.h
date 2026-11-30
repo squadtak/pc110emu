@@ -1155,6 +1155,12 @@ cpu_cr0_invalid(uint32_t value)
         (cpu_s->cpu_type == CPU_STPC))
         return 0;
 
+    /* The Intel SL Enhanced 486 raises #GP(0) for CD=0 and NW=1, as the
+       Intel486 manual states (MOV CR0): the IBM PC110's built-in system
+       board test (Easy-Setup, DEV 001 ERR 41) relies on it. */
+    if ((cpu_s->cpu_type == CPU_i486SX_SLENH) || (cpu_s->cpu_type == CPU_i486DX_SLENH))
+        return ((value & 0x60000000) == 0x20000000);
+
     /* The Epox GXA486SG hangs if CD=0 and NW=1 is invalid. */
     return (cpu_s->cpu_type >= CPU_WINCHIP) &&
            ((value & 0x60000000) == 0x20000000);
