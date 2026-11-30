@@ -489,7 +489,9 @@ lpt_get_ctrl(const lpt_t *dev)
 {
     uint8_t ret = lpt_get_ctrl_raw(dev);
 
-    if (!dev->ecp && !dev->epp)
+    /* Bit 5 (direction) only exists on bidirectional ports; a PS/2-style
+       extended port reads it back like EPP/ECP. */
+    if (!dev->ecp && !dev->epp && !dev->ext)
         ret |= 0x20;
 
     return ret;
@@ -945,8 +947,8 @@ lpt_read(const uint16_t port, void *priv)
                 } else
                     ret = (lpt_get_ctrl_raw(dev) & 0x20) ? dev->in_dat : dev->dat;
             } else {
-                /* DTR */
-                ret = (lpt_get_ctrl_raw(dev) & 0x20) ? dev->in_dat : dev->dat;
+                /* DTR: a standard (SPP) port has no input direction */
+                ret = ((dev->ext || dev->epp) && (lpt_get_ctrl_raw(dev) & 0x20)) ? dev->in_dat : dev->dat;
             }
             break;
 

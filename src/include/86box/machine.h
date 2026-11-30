@@ -448,6 +448,10 @@ extern void            machine_init(void);
 extern void            machine_set_power_button(int type, void (*press)(void *priv), void *priv);
 extern int             machine_power_button_type(void);
 extern void            machine_power_button_press(void);
+/* Optional machine controls for the automation interface and front ends
+   ("machine <name> [value]"): returns the control's value, or -1 if the
+   machine has no such control. */
+extern int (*machine_control_hook)(const char *name, const char *value);
 #ifdef EMU_DEVICE_H
 extern const device_t *machine_get_kbc_device(int m);
 extern const device_t *machine_get_kbd_device(int m);
@@ -796,6 +800,9 @@ extern void            machine_at_ps2_init(const machine_t *);
 extern void            machine_at_common_ide_init(const machine_t *);
 extern void            machine_at_ide_init(const machine_t *);
 extern void            machine_at_ps2_ide_init(const machine_t *);
+
+/* m_at_pc110.c */
+extern int             machine_at_pc110_init(const machine_t *);
 
 /* m_at_socket1.c */
 /* CS4031 */

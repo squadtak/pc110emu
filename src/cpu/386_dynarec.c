@@ -1355,6 +1355,14 @@ exec386_dynarec_common(int32_t cycs, const int dbg)
         cycles_start = cycles;
 
         while (cycles > 0) {
+            /* The machine holds the CPU stopped (its power is off, or a
+               standby that only the machine's own logic ends): time passes,
+               nothing runs, and pending interrupts do not end it. */
+            if (cpu_power_off) {
+                cpu_stpclk_idle();
+                continue;
+            }
+
             /* STPCLK# held (C2/C3), no instruction runs. */
             if (cpu_stpclk) {
                 cpu_clock_control_check();
@@ -1785,6 +1793,17 @@ exec386_common(int32_t cycs, const int dbg)
         oldcyc        = cycles;
         while (cycdiff < cycle_period) {
             int ins_fetch_fault = 0;
+
+            /* The machine holds the CPU stopped (power off, or a standby
+               only the machine ends): time passes, nothing runs, pending
+               interrupts do not end it. */
+            if (cpu_power_off) {
+                cpu_stpclk_idle();
+                cycdiff = oldcyc - cycles;
+                if (cycles <= 0)
+                    break;
+                continue;
+            }
 
             /* STPCLK# held (C2/C3), no instruction runs. */
             if (cpu_stpclk) {

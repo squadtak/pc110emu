@@ -91,6 +91,7 @@ int smi_block   = 0;
 
 /* ACPI clock control, see cpu.h (cpu_stpclk and cpu_throttle_run live in
    cpu_events). */
+int cpu_power_off = 0; /* the machine holds the CPU stopped, see cpu.h */
 int cpu_throttle_period = 8;
 int cpu_throttle_break  = 0;
 

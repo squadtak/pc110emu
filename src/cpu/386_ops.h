@@ -307,8 +307,11 @@ checkio(uint32_t port, int mask)
     /* The 80386 truncates the I/O bitmap byte offset to 16 bits.  In
        particular, an I/O map base of FFFFh wraps accesses to low TSS
        offsets.  IBM's 386 planar diagnostics explicitly exercise this
-       behavior.  Later CPUs use the full intermediate offset. */
-    if ((cpu_s->cpu_type == CPU_386SX) || (cpu_s->cpu_type == CPU_386DX))
+       behavior.  Later CPUs use the full intermediate offset.  The SL
+       Enhanced 486s still truncate: the IBM PC110's Easy-Setup system board
+       test (I/O map base FFFFh, then IN from port 21h) expects no fault. */
+    if ((cpu_s->cpu_type == CPU_386SX) || (cpu_s->cpu_type == CPU_386DX) ||
+        (cpu_s->cpu_type == CPU_i486SX_SLENH) || (cpu_s->cpu_type == CPU_i486DX_SLENH))
         t &= 0xffff;
 
     mask <<= (port & 7);

@@ -420,6 +420,11 @@ io_debug_check_addr(uint16_t port)
         trap |= 4;
 }
 
+/* I/O trace hook: the PC110 machine's power-management monitor (device
+   timers, I/O traps) and its I/O log. While it is set, every byte read
+   takes inb_slow(), which calls it. */
+void (*io_trace_hook)(int wr, int size, uint16_t port, uint32_t val) = NULL;
+
 /* Not inlined, so that inb() saves no register on its short path. */
 static __attribute__((noinline)) uint8_t
 inb_slow(uint16_t port)
@@ -497,6 +502,7 @@ inb_slow(uint16_t port)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) in b(%04X) = %02X\n", CS, cpu_state.pc, in_smm, found, qfound, port, ret);
+    if (io_trace_hook) io_trace_hook(0, 1, port, ret);
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);
@@ -526,7 +532,7 @@ inb(uint16_t port)
        inb_slow(). The three tests that inb_slow() makes after the handler
        are made before it here, so no byte read handler may write
        amstrad_latch or machine. */
-    if (!(cpu_dr_io_armed | (pci_flags & (FLAG_CONFIG_IO_ON | FLAG_CONFIG_DEV0_IO_ON)) | (amstrad_latch & 0x80000000) | (machine ^ io_fast_machine) | (io_claimed[port >> 3] & (1 << (port & 7))))) {
+    if (!io_trace_hook && !(cpu_dr_io_armed | (pci_flags & (FLAG_CONFIG_IO_ON | FLAG_CONFIG_DEV0_IO_ON)) | (amstrad_latch & 0x80000000) | (machine ^ io_fast_machine) | (io_claimed[port >> 3] & (1 << (port & 7))))) {
         p = io[port];
         if (p && p->fast_in && !p->next) {
             ret      = p->inb(port, p->priv);
@@ -599,6 +605,7 @@ outb(uint16_t port, uint8_t val)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) outb(%04X, %02X)\n", CS, cpu_state.pc, in_smm, found, qfound, port, val);
+    if (io_trace_hook) io_trace_hook(1, 1, port, val);
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);
@@ -696,6 +703,7 @@ inw(uint16_t port)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) in w(%04X) = %04X\n", CS, cpu_state.pc, in_smm, found, qfound, port, ret);
+    if (io_trace_hook) io_trace_hook(0, 2, port, ret);
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);
@@ -780,6 +788,7 @@ outw(uint16_t port, uint16_t val)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) outw(%04X, %04X)\n", CS, cpu_state.pc, in_smm, found, qfound, port, val);
+    if (io_trace_hook) io_trace_hook(1, 2, port, val);
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);

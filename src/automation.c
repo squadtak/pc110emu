@@ -2404,6 +2404,16 @@ handle_request(char *line)
             thread_release_mutex(frame_mutex);
         } else
             respond_error("usage: record start <interval_ms> [<dir>] | record stop | record pull [<max_frames>]");
+    } else if (!strcmp(argv[0], "machine") && ((argc == 2) || (argc == 3))) {
+        int v = machine_control_hook ? machine_control_hook(argv[1], (argc == 3) ? argv[2] : NULL) : -1;
+        if (v < 0)
+            respond_error("no such machine control");
+        else {
+            resp.len = 0;
+            sb_printf(&resp, "{\"ok\":true,\"control\":");
+            sb_json_string(&resp, argv[1]);
+            sb_printf(&resp, ",\"value\":%i}", v);
+        }
     } else if (!strcmp(argv[0], "info")) {
         cmd_info();
     } else if (!strcmp(argv[0], "text")) {

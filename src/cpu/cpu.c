@@ -5717,10 +5717,38 @@ cpu_update_waitstates(void)
     }
 }
 
+/* 486 TLB test registers (TR6 command, TR7 data): a model of the 32-entry,
+   4-way x 8-set TLB as the test registers see it. The real TLB is not
+   emulated, so only entries written through TR6/TR7 are found. */
+static struct {
+    uint32_t lin;   /* linear address, bits 31-12 */
+    uint32_t data;  /* TR7 bits 31-10: physical address, PCD, PWT */
+    uint8_t  valid;
+    uint8_t  d, u, w;
+} tr_tlb[8][4];
+
+/* TR6 bits 10/9 = D/D#, 8/7 = U/U#, 6/5 = W/W#: 10 matches 1, 01 matches 0,
+   11 matches either, 00 never matches. */
+static int
+cpu_tr_tlb_attr_match(uint32_t tr6, int shift, uint8_t bit)
+{
+    int x  = (tr6 >> shift) & 1;
+    int xn = (tr6 >> (shift - 1)) & 1;
+
+    if (x && xn)
+        return 1;
+    if (x)
+        return bit;
+    if (xn)
+        return !bit;
+    return 0;
+}
+
 void
 cpu_tr_reset(void)
 {
     memset(_tr, 0x00, sizeof(_tr));
+    memset(tr_tlb, 0x00, sizeof(tr_tlb));
     memset(tr_cache_tag, 0x00, sizeof(tr_cache_tag));
     memset(tr_cache_data, 0x00, sizeof(tr_cache_data));
     memset(tr_cache_fill_buf, 0x00, sizeof(tr_cache_fill_buf));
@@ -5764,6 +5792,34 @@ cpu_tr_write(int reg, uint32_t val)
         case 3:
             /* Writes go to the cache fill buffer, ENT selects the doubleword. */
             tr_cache_fill_buf[(_tr[5] >> 2) & 3] = val;
+            break;
+
+        case 6:
+            /* TLB test command: C (bit 0) = 0 writes TR7 into the entry of
+               the set given by linear bits 14-12 (way REP when TR7.PL is
+               set), C = 1 looks the address up and reports in TR7 (PL = hit,
+               REP = way). Used by IBM's PC110 system board test. */
+            set = (val >> 12) & 7;
+            if (!(val & 1)) {
+                ent                    = (_tr[7] & 0x10) ? ((_tr[7] >> 2) & 3) : 0;
+                tr_tlb[set][ent].lin   = val & 0xfffff000;
+                tr_tlb[set][ent].data  = _tr[7] & 0xfffffc00;
+                tr_tlb[set][ent].valid = (val >> 11) & 1;
+                tr_tlb[set][ent].d     = (val >> 10) & 1;
+                tr_tlb[set][ent].u     = (val >> 8) & 1;
+                tr_tlb[set][ent].w     = (val >> 6) & 1;
+            } else {
+                _tr[7] &= ~0x1c;
+                for (ent = 0; ent < 4; ent++) {
+                    if (tr_tlb[set][ent].valid && !((tr_tlb[set][ent].lin ^ val) & 0xfffff000) &&
+                        cpu_tr_tlb_attr_match(val, 10, tr_tlb[set][ent].d) &&
+                        cpu_tr_tlb_attr_match(val, 8, tr_tlb[set][ent].u) &&
+                        cpu_tr_tlb_attr_match(val, 6, tr_tlb[set][ent].w)) {
+                        _tr[7] = tr_tlb[set][ent].data | 0x10 | (ent << 2);
+                        break;
+                    }
+                }
+            }
             break;
 
         case 5:

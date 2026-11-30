@@ -109,6 +109,7 @@ typedef struct ide_s {
     uint8_t  is_jride;
     uint8_t  removable;  /* ATA removable drive (hdd_num is an rdisk slot) */
     struct ide_cf_t *cf; /* private CompactFlash channel and image, if attached */
+    uint8_t  power_mode; /* CHECK POWER MODE result: FFh active/idle, 00h standby */
     uint32_t drive;
     uint32_t cfg_spt;
     uint32_t cfg_hpc;

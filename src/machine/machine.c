@@ -166,6 +166,8 @@ machine_init_ex(int m)
     return ret;
 }
 
+int (*machine_control_hook)(const char *name, const char *value) = NULL;
+
 void
 machine_init(void)
 {

@@ -52,6 +52,10 @@ add_library(mch OBJECT
     m_at_386dx.c
     m_at_486slc.c
     m_at_386dx_486.c
+    m_at_pc110.c
+    m_at_pc110_mcu.c
+    m_at_pc110_modem.c
+    m740_core.c
     m_at_socket1.c
     m_at_socket2.c
     m_at_socket3.c

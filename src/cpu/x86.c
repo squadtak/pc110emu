@@ -429,6 +429,8 @@ reset_line_unmasked(void)
 static void
 reset_common(int hard, int src)
 {
+    if (hard)
+        cpu_power_off = 0; /* a hard reset is power on */
 #ifdef USE_DYNAREC
     /* A port or memory access in the block may have run a timer that resets
        the CPU (the keyboard controller's reset pulse): the rest of the block

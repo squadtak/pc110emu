@@ -275,6 +275,27 @@ exec386_2386(int32_t cycs)
         oldcyc        = cycles;
         while (cycdiff < cycle_period) {
             int ins_fetch_fault = 0;
+
+            /* The machine holds the CPU stopped (power off, or a standby
+               only the machine ends): time passes to the next timer event,
+               nothing runs, pending interrupts do not end it. */
+            if (cpu_power_off) {
+                int32_t idle = (int32_t) ((int64_t) (timer_target - (uint64_t) tsc) + 1);
+
+                if (idle > cycles)
+                    idle = cycles;
+                if (idle < 1)
+                    idle = 1;
+                cycles -= idle;
+                tsc += idle;
+                cycdiff = oldcyc - cycles;
+                if (TIMER_VAL_LESS_THAN_VAL(timer_target, (uint64_t) tsc))
+                    timer_process();
+                if (cycles <= 0)
+                    break;
+                continue;
+            }
+
             ins_cycles = cycles;
             ins_tsc             = tsc;
 

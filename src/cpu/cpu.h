@@ -521,6 +521,7 @@ extern int smi_block;
    cpu_throttle_period, 0 = not throttled; cpu_throttle_break: a break event
    ends the throttling (the PIIX4 before the PIIX4E).  cpu_stpclk and
    cpu_throttle_run live in cpu_events. */
+extern int cpu_power_off; /* set by the machine: the CPU does nothing until it is cleared or a hard reset */
 extern int cpu_throttle_period;
 extern int cpu_throttle_break;
 extern int cpu_is_p5(void);

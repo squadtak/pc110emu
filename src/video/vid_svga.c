@@ -1528,7 +1528,19 @@ svga_do_render(svga_t *svga)
 
     if (!svga->override && (svga->crtc[0x17] & 0x80)) {
         svga->render_line_offset = svga->start_retrace_latch - svga->crtc[0x4];
-        svga->render(svga);
+        if (svga->render_post) {
+            /* the renderers skip lines whose VRAM did not change; process
+               only a line that was drawn (they set lastline_draw) */
+            int last = svga->lastline_draw;
+
+            svga->lastline_draw = -1;
+            svga->render(svga);
+            if (svga->lastline_draw == svga->displine)
+                svga->render_post(svga);
+            else
+                svga->lastline_draw = last;
+        } else
+            svga->render(svga);
     }
 
     if (svga->overlay_on) {
@@ -1889,7 +1901,10 @@ svga_poll(void *priv)
 
             wx = x;
 
-            if (!svga->override) {
+            if (!svga->override && svga->blit_hook && svga->blit_hook(svga)) {
+                /* the device showed the frame (flat panel) */
+                svga->vdisp = svga->lastline - svga->firstline + 1;
+            } else if (!svga->override) {
                 if (svga->vertical_linedbl) {
                     wy = (svga->lastline - svga->firstline) << 1;
                     svga->vdisp = wy + 1;

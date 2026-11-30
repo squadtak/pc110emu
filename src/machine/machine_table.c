@@ -10953,6 +10953,59 @@ const machine_t machines[] = {
         .net_device               = NULL,
         .aliases                  = { "" }
     },
+    /* IBM Palm Top PC 110 (Japan, 1995): i486SX-S (SL Enhanced) 33 MHz,
+       VLSI VL82C420, C&T F65535 VGA, 256 KiB flash BIOS at C0000-FFFFF,
+       4 MiB planar RAM + 4/8/16 MiB module. */
+    {
+        .name              = "[VLSI 82C420] IBM Palm Top PC 110",
+        .internal_name     = "ibmpc110",
+        .type              = MACHINE_TYPE_SOCKET1,
+        .chipset           = MACHINE_CHIPSET_VLSI_SCAMP,
+        .init              = machine_at_pc110_init,
+        .p1_handler        = machine_generic_p1_handler,
+        .gpio_handler      = NULL,
+        .available_flag    = MACHINE_AVAILABLE,
+        .gpio_acpi_handler = NULL,
+        .cpu               = {
+            .package     = CPU_PKG_SOCKET1,
+            .block       = CPU_BLOCK_NONE,
+            .min_bus     = 33333333,
+            .max_bus     = 33333333,
+            .min_voltage = 5000,
+            .max_voltage = 5000,
+            .min_multi   = 0,
+            .max_multi   = 0
+        },
+        .bus_flags = MACHINE_PS2,
+        .flags     = MACHINE_IDE | MACHINE_VIDEO | MACHINE_MOUSE,
+        /* RAM = 4 MB on board + the memory card (m_at_pc110.c picks the card
+           from the size: 4096 none, 8192/12288/20480/28672/36864 = a
+           4/8/16/24/32 MB card). The chipset decodes 32 MB at most. */
+        .ram       = {
+            .min  = 4096,
+            .max  = 36864,
+            .step = 4096
+        },
+        .nvrmask                  = 255,
+        .jumpered_ecp_dma         = 0,
+        .default_jumpered_ecp_dma = -1,
+        .kbc_device               = NULL,
+        .kbc_params               = KBC_VEN_IBM,
+        .nvr_device               = &nvr_at_device,
+        .nvr_params               = NVR_AT,
+        .sio_device               = NULL,
+        .sio_params               = 0x00000000,
+        .kbc_p1                   = 0x00000cf0,
+        .gpio                     = 0xffffffff,
+        .gpio_acpi                = 0xffffffff,
+        .device                   = NULL,
+        .kbd_device               = NULL,
+        .fdc_device               = NULL,
+        .vid_device               = &f65535_onboard_device,
+        .snd_device               = NULL,
+        .net_device               = NULL,
+        .aliases                  = { "" }
+    },
     /* Socket 2 machines */
     /* 486 machines with just the ISA slot */
     /* Uses some variant of Phoenix MultiKey/42 as the BIOS sends keyboard controller

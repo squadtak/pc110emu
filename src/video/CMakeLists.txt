@@ -159,6 +159,7 @@ add_library(vid OBJECT
 
     # Chips & Technologies
     vid_chips_45x.c
+    vid_chips_65535.c
     vid_chips_69000.c
 
     # Cirrus Logic
