@@ -108,6 +108,7 @@ typedef struct ide_s {
     int      do_initial_read;
     uint8_t  is_jride;
     uint8_t  removable;  /* ATA removable drive (hdd_num is an rdisk slot) */
+    uint8_t  power_mode; /* CHECK POWER MODE result: FFh active/idle, 00h standby */
     uint32_t drive;
     uint32_t cfg_spt;
     uint32_t cfg_hpc;

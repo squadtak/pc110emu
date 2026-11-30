@@ -147,6 +147,7 @@ private slots:
 
     void on_actionMCA_devices_triggered();
     void on_actionMemory_viewer_triggered();
+    void on_actionPC110_panel_triggered();
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;

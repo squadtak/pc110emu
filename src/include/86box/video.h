@@ -661,6 +661,12 @@ extern const device_t tvga9000b_device;
 /* IBM VGA */
 extern const device_t vga_device;
 extern const device_t ps1vga_device;
+
+/* Chips & Technologies F65535 */
+extern const device_t f65535_onboard_device;
+extern void           f65535_set_monitor(int connected);
+extern void           f65535_set_power(int on);
+extern void         (*f65535_ldev_hook)(uint32_t base, uint32_t size, int claim);
 extern const device_t ps1vga_mca_device;
 
 /* 3DFX Voodoo Graphics */

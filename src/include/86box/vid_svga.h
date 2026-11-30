@@ -262,6 +262,13 @@ typedef struct svga_t {
        when the monitor is connected to the Display Adapter. */
     int cable_connected;
 
+    /* Called after each displayed line is rendered (flat panel colour
+       processing of the C&T F65535). */
+    void (*render_post)(struct svga_t *svga);
+    /* Called at vsync instead of the normal blit; returns 1 when it showed
+       the frame itself (the F65535 flat panel frame). */
+    int (*blit_hook)(struct svga_t *svga);
+
     uint8_t genena;
     uint8_t genvs;
 

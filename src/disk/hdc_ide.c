@@ -100,9 +100,17 @@
 #define WIN_WRITE_DMA_ALT              0xcb
 #define WIN_STANDBYNOW1                0xe0
 #define WIN_IDLENOW1                   0xe1
+#define WIN_STANDBY1                   0xe2
 #define WIN_SETIDLE1                   0xe3
 #define WIN_CHECKPOWERMODE1            0xe5
 #define WIN_SLEEP1                     0xe6
+/* ATA-1 opcodes of the power commands (still used by older BIOSes) */
+#define WIN_STANDBYNOW2                0x94
+#define WIN_IDLENOW2                   0x95
+#define WIN_STANDBY2                   0x96
+#define WIN_SETIDLE2                   0x97
+#define WIN_CHECKPOWERMODE2            0x98
+#define WIN_SLEEP2                     0x99
 #define WIN_GET_MEDIA_STATUS           0xda
 #define WIN_ACK_MEDIA_CHANGE           0xdb /* ATA-1 */
 #define WIN_POST_BOOT                  0xdc /* ATA-1 */
@@ -1290,6 +1298,7 @@ ide_zero(int d)
     dev->channel                       = d;
     dev->type                          = IDE_NONE;
     dev->hdd_num                       = -1;
+    dev->power_mode                    = 0xff;
     dev->is_jride                      = 0;
     dev->removable                     = 0;
     dev->tf->atastat                   = DRDY_STAT | DSC_STAT;
@@ -2242,6 +2251,12 @@ ide_writeb(uint16_t addr, uint8_t val, void *priv)
             ide_irq_lower(ide);
             ide->command = val;
 
+            /* any command other than the power ones wakes a standby drive */
+            if ((val != WIN_CHECKPOWERMODE1) && (val != WIN_CHECKPOWERMODE2) &&
+                (val != WIN_STANDBYNOW1) && (val != WIN_STANDBY1) &&
+                (val != WIN_STANDBYNOW2) && (val != WIN_STANDBY2))
+                ide->power_mode = 0xff;
+
             ide->tf->error = 0;
 
             if (ide->removable && ide_ata_removable_command(ide, val))
@@ -2435,9 +2450,16 @@ ide_writeb(uint16_t addr, uint8_t val, void *priv)
                 case WIN_NOP:
                 case WIN_STANDBYNOW1:
                 case WIN_IDLENOW1:
+                case WIN_STANDBY1:          /* Standby (with timer) */
                 case WIN_SETIDLE1:          /* Idle */
                 case WIN_CHECKPOWERMODE1:
                 case WIN_SLEEP1:
+                case WIN_STANDBYNOW2:
+                case WIN_IDLENOW2:
+                case WIN_STANDBY2:
+                case WIN_SETIDLE2:
+                case WIN_CHECKPOWERMODE2:
+                case WIN_SLEEP2:
                 case WIN_FLUSH_CACHE:
                     ide->tf->atastat = BSY_STAT;
                     ide_callback(ide);
@@ -2879,9 +2901,31 @@ ide_callback(void *priv)
             break;
 
         case WIN_NOP:
+            ide->tf->atastat = DRDY_STAT | DSC_STAT;
+            ide_irq_raise(ide);
+            break;
+
+        /* Power management (ATA-2 8.x): the timer value in the sector count
+           register of STANDBY/IDLE is accepted and not run; a standby drive
+           spins up again on the next media access. */
         case WIN_STANDBYNOW1:
+        case WIN_STANDBY1:
+        case WIN_STANDBYNOW2:
+        case WIN_STANDBY2:
+            if (ide->type == IDE_ATAPI)
+                err = ABRT_ERR;
+            else {
+                ide->power_mode  = 0x00;
+                ide->tf->atastat = DRDY_STAT | DSC_STAT;
+                ide_irq_raise(ide);
+            }
+            break;
+
         case WIN_IDLENOW1:
         case WIN_SETIDLE1:
+        case WIN_IDLENOW2:
+        case WIN_SETIDLE2:
+            ide->power_mode  = 0xff;
             ide->tf->atastat = DRDY_STAT | DSC_STAT;
             ide_irq_raise(ide);
             break;
@@ -2896,7 +2940,14 @@ ide_callback(void *priv)
             break;
 
         case WIN_CHECKPOWERMODE1:
+        case WIN_CHECKPOWERMODE2:
+            ide->tf->secount = ide->power_mode;
+            ide->tf->atastat = DRDY_STAT | DSC_STAT;
+            ide_irq_raise(ide);
+            break;
+
         case WIN_SLEEP1:
+        case WIN_SLEEP2:
             ide->tf->secount = 0xff;
             ide->tf->atastat = DRDY_STAT | DSC_STAT;
             ide_irq_raise(ide);

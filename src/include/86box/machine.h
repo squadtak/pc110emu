@@ -432,6 +432,10 @@ extern const char *    machine_get_internal_name(void);
 extern const char *    machine_get_nvr_name(void);
 extern int             machine_get_machine_from_internal_name(const char *s);
 extern void            machine_init(void);
+/* Optional machine controls for the automation interface and front ends
+   ("machine <name> [value]"): returns the control's value, or -1 if the
+   machine has no such control. */
+extern int (*machine_control_hook)(const char *name, const char *value);
 #ifdef EMU_DEVICE_H
 extern const device_t *machine_get_kbc_device(int m);
 extern const device_t *machine_get_kbd_device(int m);
@@ -761,6 +765,9 @@ extern void            machine_at_ps2_init(const machine_t *);
 extern void            machine_at_common_ide_init(const machine_t *);
 extern void            machine_at_ide_init(const machine_t *);
 extern void            machine_at_ps2_ide_init(const machine_t *);
+
+/* m_at_pc110.c */
+extern int             machine_at_pc110_init(const machine_t *);
 
 /* m_at_socket1.c */
 /* CS4031 */

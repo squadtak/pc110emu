@@ -273,6 +273,8 @@ add_library(ui STATIC
 
     qt_memoryviewer.hpp
     qt_memoryviewer.cpp
+    qt_pc110panel.hpp
+    qt_pc110panel.cpp
     qt_disasm.hpp
     qt_disasm.cpp
 

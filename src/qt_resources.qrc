@@ -145,6 +145,7 @@
         <file alias="86box-wizard.png">qt/assets/86box-wizard.png</file>
         <file alias="addvm-logo.png">qt/assets/addvm-logo.png</file>
         <file alias="addvm-watermark.png">qt/assets/addvm-watermark.png</file>
+        <file alias="pc110cont.png">qt/assets/pc110cont.png</file>
     </qresource>
     <qresource prefix="/systemicons">
         <file alias="cpq_deskpro.png">qt/assets/systemicons/cpq_deskpro.png</file>

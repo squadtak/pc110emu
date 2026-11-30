@@ -1131,6 +1131,8 @@ pic2_init(void)
     pic_attach_slave(&pic2, 2);
 }
 
+void (*pic_raise_hook)(uint16_t num) = NULL;
+
 static void
 picint_lines(uint16_t num, int level, int set, uint8_t *irq_state, int to_ioapic)
 {
@@ -1147,6 +1149,11 @@ picint_lines(uint16_t num, int level, int set, uint8_t *irq_state, int to_ioapic
      */
     if (update_pending == NULL)
         return;
+
+    /* A machine that watches the interrupt request lines themselves (the
+       PC110's BOWMAN takes IRQ1-15 as inputs) */
+    if (set && pic_raise_hook)
+        pic_raise_hook(num);
 
     /* In cascade mode, ignore all slave IRQ's and translate IRQ 2 to IRQ 9
        on AT+. In dual mode 0-7 belong to the first controller and 8-15 to

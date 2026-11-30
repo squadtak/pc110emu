@@ -129,6 +129,7 @@
     <addaction name="separator"/>
     <addaction name="actionMCA_devices"/>
     <addaction name="actionMemory_viewer"/>
+    <addaction name="actionPC110_panel"/>
     <addaction name="separator"/>
     <addaction name="actionOpen_printer_tray"/>
     <addaction name="actionOpen_screenshots_folder"/>
@@ -827,6 +828,11 @@
   <action name="actionMemory_viewer">
    <property name="text">
     <string>Memory &amp;viewer</string>
+   </property>
+  </action>
+  <action name="actionPC110_panel">
+   <property name="text">
+    <string>PC110 &amp;panel…</string>
    </property>
   </action>
   <action name="actionShow_non_primary_monitors">

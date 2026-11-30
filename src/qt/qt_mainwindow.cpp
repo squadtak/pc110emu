@@ -28,6 +28,7 @@
 #include "qt_preferences.hpp"
 #include "qt_mcadevicelist.hpp"
 #include "qt_memoryviewer.hpp"
+#include "qt_pc110panel.hpp"
 
 #include <QPointer>
 
@@ -342,9 +343,14 @@ MainWindow::MainWindow(QWidget *parent)
         ui->actionForce_interpretation->setEnabled(cpu_use_dynarec);
     });
 
+    /* PC110_PANEL=1: open the PC110 panel window at start */
+    if (getenv("PC110_PANEL") && !strcmp(machine_get_internal_name(), "ibmpc110"))
+        QTimer::singleShot(500, this, [this]() { on_actionPC110_panel_triggered(); });
+
     connect(this, &MainWindow::hardResetCompleted, this, [this]() {
         refreshDisplayRatioActions();
         ui->actionMCA_devices->setVisible(machine_has_bus(machine, MACHINE_BUS_MCA));
+        ui->actionPC110_panel->setVisible(!strcmp(machine_get_internal_name(), "ibmpc110"));
         ui_update_force_interpreter();
         updateMouseStrings();
         num_label->setVisible(machine_has_bus(machine, MACHINE_BUS_PS2_PORTS | MACHINE_BUS_AT_KBD));
@@ -1874,6 +1880,7 @@ MainWindow::refreshMediaMenu()
     status->setDynarecMenu(dynarecMenu);
     status->refresh(ui->statusbar);
     ui->actionMCA_devices->setVisible(machine_has_bus(machine, MACHINE_BUS_MCA));
+    ui->actionPC110_panel->setVisible(!strcmp(machine_get_internal_name(), "ibmpc110"));
     updatePowerOffAction();
     ui_update_force_interpreter();
 
@@ -2796,6 +2803,20 @@ MainWindow::on_actionMemory_viewer_triggered()
     }
     viewer->raise();
     viewer->activateWindow();
+}
+
+void
+MainWindow::on_actionPC110_panel_triggered()
+{
+    static QPointer<PC110Panel> panel;
+
+    if (!panel) {
+        panel = new PC110Panel(this);
+        panel->setAttribute(Qt::WA_DeleteOnClose);
+        panel->show();
+    }
+    panel->raise();
+    panel->activateWindow();
 }
 
 void

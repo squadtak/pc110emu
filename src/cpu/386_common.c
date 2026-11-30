@@ -85,6 +85,7 @@ int smi_block   = 0;
 
 /* ACPI clock control, see cpu.h. */
 int cpu_stpclk          = 0;
+int cpu_power_off       = 0;
 int cpu_throttle_run    = 0;
 int cpu_throttle_period = 8;
 int cpu_throttle_break  = 0;
