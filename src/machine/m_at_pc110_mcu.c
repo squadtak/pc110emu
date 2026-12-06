@@ -1733,6 +1733,12 @@ pc110_mcu_init(UNUSED(const device_t *info))
             /* state 1/3 entry E877h is state 0 entry E843h less two lines:
                "CLB 7,$D3" ($DF is the UART transmit counter) */
             { 0xe880, { 0xdf, 0xdf, 0x80, 0xff, 0x80 }, 5, 0xd3 },
+            /* end of the L-command pattern output E200h ("CLB 6,$BF / RTS");
+               E231h is its FFh-terminated table "00 01 03 02 00 02 00 FF"
+               (read by LDA $E231,X at E208h). As dumped (TST $00 / ORA
+               ($03,X) / JSR ($00)) the routine jumped through P0/P0D, so an
+               "L" command crashed the PMCU (found 2026-12-06). */
+            { 0xe230, { 0x64, 0x00, 0x01, 0x03, 0x02, 0x00, 0x02, 0x00 }, 8, 0x60 }, /* RTS */
         };
         for (unsigned i = 0; i < sizeof(pmcu_fix) / sizeof(pmcu_fix[0]); i++) {
             if (!memcmp(&dev->pmcu.mem[pmcu_fix[i].addr], pmcu_fix[i].ctx, pmcu_fix[i].nctx)) {
