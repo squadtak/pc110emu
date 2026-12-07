@@ -130,6 +130,7 @@ typedef struct pc110_t {
     uint8_t pos[8];
 
     uint8_t scamp_index, block2_index, eced_index, pcic_index;
+    uint16_t smi_port; /* software SMI port mapped from block 2 84h/85h, 0 = none */
     uint8_t ecb_index, eca_index;
     uint8_t cfg22, cfg23;
     uint8_t scamp_gate, block2_gate, eced_gate, unlock_step;
@@ -995,6 +996,57 @@ pc110_ink_enabled(void)
     return pc110_dev ? !!(pc110_dev->ink_control & 0x08) : 0;
 }
 
+/* ---- Software SMI port --------------------------------------------------------
+   Block 2 84h/85h hold the address of the software SMI port and B5h bit 2
+   enables it, as on the 486SL/82360SL (ThinkPad 750 BIOS 91G1719: POST sets
+   B5h bit 2, reads 84h/85h into DX and writes AX=0100h there to enter SMM).
+   The PC110 SMM init (3800:2456) loads 84h/85h from CMOS FEh/FFh (15EEh on
+   the real board) and then sets B5h bit 2 (3800:2472). A write to the port
+   while B5h bit 2 is clear (early POST, before the handler is installed)
+   does nothing. Reads: 80h, 00h as at 15EEh/15EFh on the real board. */
+static uint8_t
+pc110_smi_port_read(uint16_t port, void *priv)
+{
+    pc110_t *dev = (pc110_t *) priv;
+
+    return (port == dev->smi_port) ? 0x80 : 0x00;
+}
+
+static void
+pc110_smi_port_write(uint16_t port, uint8_t val, void *priv)
+{
+    pc110_t *dev = (pc110_t *) priv;
+
+    if (port != dev->smi_port)
+        return;
+    /* Software SMI (AX=5380h, BX=function): the BIOS SMI handler, installed
+       at SMBASE 30000h + 8000h, does the work. */
+    if (pc110_smmlog || pc110_smilog) {
+        pc110_log("PC110: SMI request BX=%04X CX=%04X DX=%04X from %04X:%04X AX=%04X SI=%04X DI=%04X BP=%04X ES=%04X DS=%04X B5=%02X\n", BX, CX, DX, CS, cpu_state.pc, AX, SI, DI, BP, ES, DS, dev->block2[0xb5]);
+    }
+    if (dev->block2[0xb5] & 0x04) {
+        /* SMI source status (block 2, B7h) bit 5 = software SMI; the
+           handler for that source reads the saved EAX (5380h) and
+           dispatches on BX. */
+        dev->block2[0xb7] |= 0x20;
+        smi_raise();
+    }
+}
+
+static void
+pc110_smi_port_map(pc110_t *dev)
+{
+    uint16_t port = dev->block2[0x84] | (dev->block2[0x85] << 8);
+
+    if (port == dev->smi_port)
+        return;
+    if (dev->smi_port)
+        io_removehandler(dev->smi_port, 0x0002, pc110_smi_port_read, NULL, NULL, pc110_smi_port_write, NULL, NULL, dev);
+    dev->smi_port = port;
+    if (port)
+        io_sethandler(port, 0x0002, pc110_smi_port_read, NULL, NULL, pc110_smi_port_write, NULL, NULL, dev);
+}
+
 static uint8_t
 pc110_read(uint16_t port, void *priv)
 {
@@ -1109,12 +1161,6 @@ pc110_read(uint16_t port, void *priv)
             /* 27h: event latches, released by reading (pc110_kbc_event) */
             if (dev->eca_index == 0x27)
                 dev->eca[0x27] |= 0x02;
-            break;
-        case 0x15ee:
-            ret = 0x80;
-            break;
-        case 0x15ef:
-            ret = 0x00;
             break;
         case 0x35eb:
             ret = dev->ecb[dev->ecb_index];
@@ -1438,6 +1484,9 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
                     if (i == 0xfb)
                         val = (val & ~0x18) | (old & 0x18);
                     dev->block2[i] = val;
+                    /* 84h/85h: address of the software SMI port */
+                    if ((i == 0x84) || (i == 0x85))
+                        pc110_smi_port_map(dev);
                     /* FAh = 01h locks block 2 again (POST F000:DBB1, SMM
                        3800:63AC on the way out of every SMI); it is opened
                        by reading FC23h, F023h, C023h, 23h */
@@ -1606,25 +1655,6 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
         case 0x15eb:
             dev->eca[dev->eca_index] = val;
             break;
-        case 0x15ee:
-            /* Software SMI (AX=5380h, BX=function): the BIOS SMI handler,
-               installed at SMBASE 30000h + 8000h, does the work. */
-            if (pc110_smmlog || pc110_smilog) {
-                pc110_log("PC110: SMI request BX=%04X CX=%04X DX=%04X from %04X:%04X AX=%04X SI=%04X DI=%04X BP=%04X ES=%04X DS=%04X\n", BX, CX, DX, CS, cpu_state.pc, AX, SI, DI, BP, ES, DS);
-            }
-            /* Early POST issues requests before the handler is installed;
-               SMI routing is evidently off then (the chipset bit that
-               enables it is not identified yet), so only raise SMI once the
-               handler entry (JMP FAR 3800:xxxx) is in place. */
-            if ((pc110_smram_byte(dev, 0x8000) == 0xea) && (pc110_smram_byte(dev, 0x8003) == 0x00) &&
-                (pc110_smram_byte(dev, 0x8004) == 0x38)) {
-                /* SMI source status (block 2, B7h) bit 5 = software SMI; the
-                   handler for that source reads the saved EAX (5380h) and
-                   dispatches on BX. */
-                dev->block2[0xb7] |= 0x20;
-                smi_raise();
-            }
-            break;
         case 0x35ea:
             dev->ecb_index = val & 0x1f;
             break;
@@ -1661,7 +1691,7 @@ pc110_regs_init(pc110_t *dev)
         { 0xa2, 0x11 }, { 0xa3, 0x70 }, { 0xa4, 0x02 }, { 0xa5, 0x01 },
         { 0xa6, 0x00 }, { 0xa7, 0x20 }, { 0xa8, 0x0b }, { 0xb0, 0xba },
         { 0xb1, 0x9e }, { 0xb2, 0xf0 }, { 0xb3, 0x5a }, { 0xb4, 0x50 },
-        { 0xb5, 0xf5 }, { 0xb6, 0xda }, { 0xb7, 0x00 }, { 0xb8, 0x00 },
+        { 0xb5, 0xf1 }, { 0xb6, 0xda }, { 0xb7, 0x00 }, { 0xb8, 0x00 },
         { 0xb9, 0x40 }, { 0xba, 0x00 }, { 0xbb, 0x00 }, { 0xbc, 0x02 },
         { 0xbe, 0x10 }, { 0xbf, 0x14 }, { 0xc0, 0x00 }, { 0xc1, 0x00 },
         { 0xc2, 0x00 }, { 0xc8, 0xf2 }, { 0xc9, 0x03 }, { 0xca, 0xa1 },
@@ -1699,6 +1729,7 @@ pc110_regs_init(pc110_t *dev)
         dev->block2[i] = 0x00;
     for (i = 0; i < (int) (sizeof(block2_init) / sizeof(block2_init[0])); i++)
         dev->block2[block2_init[i].i] = block2_init[i].v;
+    pc110_smi_port_map(dev);
 
     memset(dev->eced, 0x00, sizeof(dev->eced));
     for (i = 0; i < (int) (sizeof(eced_init) / sizeof(eced_init[0])); i++)
@@ -2302,7 +2333,6 @@ pc110_init(UNUSED(const device_t *info))
     io_sethandler(0x25e0, 0x0003, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
     io_sethandler(0x35e0, 0x0003, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
     io_sethandler(0x15ea, 0x0002, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
-    io_sethandler(0x15ee, 0x0002, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
     io_sethandler(0x35ea, 0x0002, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
     io_sethandler(0xc023, 0x0001, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
     io_sethandler(0xf023, 0x0001, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
