@@ -151,7 +151,8 @@ typedef struct pc110_t {
     uint8_t standby;     /* CPU stopped by a block 2 FDh read (standby) */
     uint8_t bus_hung;    /* CPU stopped for good by an access to RAS1 (pc110_dram_hang) */
     uint16_t idle_count; /* system idle timer (F2h:F3h), 4.096 s ticks */
-    pc_timer_t smi_tick; /* one-shot SMI timer (B6h bit 0, source B7h bit 0) */
+    pc_timer_t smi_tick; /* software SMI timer (B6h bit 0, BFh, source B7h bit 0) */
+    double     ssmi_total_us; /* its timeout when started / last BFh write */
     pc_timer_t stat_timer; /* status check timer (B6h bit 1, F6h s, source B7h bit 1) */
     uint8_t    stat_secs;
     uint8_t    lid_event; /* PLUTO 08h bit 2 = 0: the lid moved, until read */
@@ -1230,7 +1231,10 @@ static int pc110_iolog = 0;
    and accesses made by the SMM handler itself are neither counted nor
    trapped (the chipset sees SMIACT#). */
 #define PC110_PM_TICK_US 4096000.0
-#define PC110_SMI_TICK_US 125000.0 /* measured on the real board (SMITIME S: 124, 249, ... 874 ms) */
+/* The software SMI timer (82360SL SUS_WRN_TMR_SSMI, BFh) counts "1 ms" units:
+   32 cycles of the 32.768 kHz clock. BFh = 80h gives 125.0 ms, as measured on
+   the real board (SMITIME S: 124, 249, ... 874 ms). */
+#define PC110_SSMI_UNIT_US (32.0 * 1000000.0 / 32768.0)
 
 static void
 pc110_pm_smi(pc110_t *dev, uint8_t src)
@@ -1283,10 +1287,54 @@ pc110_pm_access(pc110_t *dev, uint16_t port)
     }
 }
 
+/* Software SMI timer: SM_REQ_CNTRL (B6h) bit 0 going 0 -> 1 starts it with
+   SUS_WRN_TMR_SSMI (BFh) units; when it runs out, SMI source B7h bit 0. It
+   runs once: the SMM's tick handler (3800:181D) and the default handler for
+   the source (3800:10F8) start it again by taking bit 0 low and high. Taking
+   bit 0 low stops it. The SMM's wait (3800:1881) sets bit 0 and then BFh =
+   80h, so a BFh write while the timer runs is taken as the new timeout
+   counted from the start (assumed: the count is compared with BFh). */
+static double
+pc110_ssmi_us(pc110_t *dev)
+{
+    return (dev->block2[0xbf] ? dev->block2[0xbf] : 256) * PC110_SSMI_UNIT_US;
+}
+
+static void
+pc110_ssmi_start(pc110_t *dev)
+{
+    dev->ssmi_total_us = pc110_ssmi_us(dev);
+    timer_set_delay_u64(&dev->smi_tick, (uint64_t) (dev->ssmi_total_us * TIMER_USEC));
+}
+
+static void
+pc110_ssmi_retime(pc110_t *dev)
+{
+    double left;
+
+    if (!timer_is_enabled(&dev->smi_tick))
+        return;
+    left = pc110_ssmi_us(dev) - (dev->ssmi_total_us - timer_get_remaining_us(&dev->smi_tick));
+    dev->ssmi_total_us = pc110_ssmi_us(dev);
+    timer_set_delay_u64(&dev->smi_tick, (uint64_t) (((left > 1.0) ? left : 1.0) * TIMER_USEC));
+}
+
 static void
 pc110_smi_tick(void *priv)
 {
-    pc110_pm_smi((pc110_t *) priv, 0x01);
+    pc110_t *dev = (pc110_t *) priv;
+
+    /* After a resume, POST (F000:3405, shutdown code 0Eh) starts the timer
+       with BFh = 20h and B6h = 81h; the SMM's table sends source B7h bit 7
+       to the resume handler 3800:1336, which puts the saved state back and
+       RSMs into the suspended program. The SMM never sets bit 7 itself
+       before suspending, so the chip evidently flags the resume there
+       (82360SL: SYS_IN_STDBY); here bit 7 comes with this first SMI. */
+    if (dev->resume_pending) {
+        dev->resume_pending = 0;
+        pc110_pm_smi(dev, 0x80);
+    } else
+        pc110_pm_smi(dev, 0x01);
 }
 
 /* The status check timer: B6h bit 1 going 0 -> 1 starts it; F6h seconds
@@ -1294,7 +1342,11 @@ pc110_smi_tick(void *priv)
    the causes in B8h (bit 0/2: suspend request, lid; bit 1: battery low) and,
    with none, only restarts it (3800:6567: F6h = FFh, B6h bit 1 low and
    high again, F6h back). F6h is virtual register B4h (NVRAM 34h = 08h): the
-   real board shows an SMI every 8.0 s (SMITIME). */
+   real board shows an SMI every 8.0 s (SMITIME).
+   82360SL names: B6h bit 1 = HW_SUSREQ_EN (taking it low clears the
+   suspend/resume button flip-flop), F6h = SUS_WRN_TMR_SRBTN, B7h bit 1 =
+   HW_SUSREQ. The 82360SL counts that timer in 128 ms units; on this chip
+   the measured 8.0 s with F6h = 08h gives 1 s units. */
 static void
 pc110_stat_tick(void *priv)
 {
@@ -1499,35 +1551,19 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
                         dev->suspended = 1;
                         pc110_log("PC110: suspend (block 2 FFh=%02X) at %04X:%04X\n", val, CS, cpu_state.pc);
                     }
-                    /* B6h bit 0 going 0 -> 1:
-                       - while resuming (POST F000:3405 writes 81h after
-                         shutdown code 0Eh): the resume SMI, source B7h bit
-                         7 (handler 3800:1336 puts the saved state back and
-                         RSMs into the suspended program);
-                       - otherwise, with BFh bit 7 set: starts the one-shot
-                         SMI timer, source B7h bit 0. The SMM's tick handler
-                         (3800:181D) counts down a software delay and
-                         restarts it the same way; BFh bit 7 is set while
-                         that delay runs (virtual register B1h, 3800:6300).
-                         The interval, 125 ms, was measured on the real
-                         board (tools/regdump/SMITIME.COM). */
                     if ((i == 0xb6) && (val & ~old & 0x02))
                         pc110_stat_start(dev);
                     if ((i == 0xb5) && (val & ~old & 0x01) && (dev->block2[0xb7] & 0x1f) && pc110_smm_ready(dev))
                         smi_raise(); /* sources that waited while B5h bit 0 was off */
-                    if ((i == 0xb6) && (val & ~old & 0x01) && dev->resume_pending) {
-                        dev->resume_pending = 0;
-                        pc110_pm_smi(dev, 0x80);
-                    } else if ((i == 0xb6) || (i == 0xbf)) {
-                        /* armed when B6h bit 0 and BFh bit 7 are both set
-                           (SMI 8200h writes B6h first, then BFh), again on
-                           each 0 -> 1 of B6h bit 0 */
-                        int was = (i == 0xb6) ? ((old & 0x01) && (dev->block2[0xbf] & 0x80))
-                                              : ((dev->block2[0xb6] & 0x01) && (old & 0x80));
-                        int now = (dev->block2[0xb6] & 0x01) && (dev->block2[0xbf] & 0x80);
-                        if (now && !was)
-                            timer_on_auto(&dev->smi_tick, PC110_SMI_TICK_US);
+                    /* B6h bit 0: the software SMI timer (pc110_ssmi_start) */
+                    if (i == 0xb6) {
+                        if (val & ~old & 0x01)
+                            pc110_ssmi_start(dev);
+                        else if (!(val & 0x01))
+                            timer_disable(&dev->smi_tick);
                     }
+                    if ((i == 0xbf) && (dev->block2[0xb6] & 0x01))
+                        pc110_ssmi_retime(dev);
                     /* a timer that is started, or given a new timeout,
                        counts from the full timeout */
                     if (i == 0xb9) {
