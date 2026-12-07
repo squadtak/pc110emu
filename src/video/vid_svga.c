@@ -1725,7 +1725,7 @@ svga_poll(void *priv)
             if (svga->interlace)
                 svga->displine++;
         }
-        if ((svga->cgastat & 8) && ((svga->displine & 15) == (svga->crtc[0x11] & 15)) && svga->vslines) {
+        if ((svga->cgastat & 8) && !svga->vsync_lines && ((svga->displine & 15) == (svga->crtc[0x11] & 15)) && svga->vslines) {
             svga->cgastat &= ~8;
             /* Latch the panning in the same event that ends retrace, so that anything the guest
                writes after seeing the retrace bit clear applies to the next frame. ATI keeps its
@@ -1782,6 +1782,15 @@ svga_poll(void *priv)
         svga->hdisp_on = 0;
 
         svga->linepos = 0;
+        /* a retrace of a set number of whole lines (vsync_lines), ended at
+           the end of a line */
+        if ((svga->cgastat & 8) && svga->vsync_lines && (svga->vslines >= svga->vsync_lines)) {
+            svga->cgastat &= ~8;
+            if (!(svga->adv_flags & FLAG_PANNING_ATI) && !svga->hoverride && !svga->border_override) {
+                svga_latch_panning(svga);
+                svga->pan_latched = 1;
+            }
+        }
         if ((svga->scanline == (svga->crtc[11] & 31)) || (svga->scanline == svga->rowcount))
             svga->cursorvisible = 0;
         if (svga->dispon) {

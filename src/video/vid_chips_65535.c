@@ -32,7 +32,7 @@
  *              (XR1B, XR64-66) in flat panel mode (f65535_timing()).
  *            - Output: CRT or panel (XR51 bit 2), Panel Off (XR52 bit 3),
  *              Standby (XR52 bit 4 and the STNDBY# pin from PLUTO 06h bit
- *              7: no CPU access, nothing shown), the DAC off (XR06 bit 1),
+ *              7: nothing shown), the DAC off (XR06 bit 1),
  *              DPMS (XR73), the panel's power (PLUTO 06h bit 4), the dock's
  *              CRT sensed through the DAC comparator (3C2h bit 4), the
  *              machine's power switch.
@@ -115,12 +115,13 @@ static int f65535_powered = 1;
    - bit 7 drives VGACONT_STNDBY# (schematic: PLUTO -> 65535 pin 11
      STNDBY#), 1 = low = Standby. The BIOS sets it last when it turns the
      display off, and on the way back clears it, waits about 0.5 s (port 61h
-     bit 4, CX=8235h) and only then touches the chip again.
+     bit 4, CX=8235h) and only then touches the chip again. On the real
+     board the panel loses its power in Standby.
    - bit 4, used by the BIOS only in flat panel mode (XR51 bit 2 = 1,
-     C000:2B6A), 1 = the panel off. PLUTO drives the LCD power and backlight
-     lines (LCD_VAA_EN, LCD_VEE_EN, BKLIT_*); which of them bit 4 is, is not
-     known, but any of them leaves the panel dark.
-   The real board runs with 06h = 6Ch (both 0). */
+     C000:2B6A), 1 = the panel dark. On the real board the panel stays
+     powered and goes black (most likely the backlight, BKLIT_* on the
+     schematic).
+   The real board runs with 06h = 6Ch or 6Dh (both 0). */
 static int f65535_stndby_pin  = 0; /* 1 = STNDBY# low */
 static int f65535_panel_power = 1;
 
@@ -837,14 +838,6 @@ f65535_recalc_mapping(f65535_t *f65535)
     svga_t *svga = &f65535->svga;
     uint8_t xr0b = f65535->xr[0x0b];
 
-    if (f65535->standby) {
-        /* no CPU access to display memory */
-        mem_mapping_disable(&svga->mapping);
-        mem_mapping_disable(&f65535->linear_mapping);
-        mem_mapping_disable(&f65535->dual_mapping);
-        return;
-    }
-
     svga->packed_chain4 = !!(xr0b & 0x04);
     svga->chain4        = !!(svga->seqregs[4] & 0x08);
     svga->fast          = (svga->gdcreg[8] == 0xff && !(svga->gdcreg[3] & 0x18) && !svga->gdcreg[1]) &&
@@ -1051,9 +1044,11 @@ f65535_render_4bpp_packed(svga_t *svga)
    start, + 1). The PC110's panel (data sheet Table #3, 640x480 DD) runs
    with XR1B = 59h, XR64/65 = E4h/07h at CLK2 = 15.0 MHz: 94 x 8 dots by 486
    lines, about 41 Hz. With text compression (XR55 bits 0 and 2, 9-dot text
-   shown with 8 dots) a character takes 8 dots. Not modelled: the end of
-   the vertical sync (XR67; svga ends it by CR11) and the split of the line
-   into display and blanking (the CRTC's is kept). */
+   shown with 8 dots) a character takes 8 dots. The vertical sync lasts
+   (XR67 - XR66) & 0Fh lines (1 on the PC110). The real PC110 measures
+   41.04 Hz and a 50 us vertical sync in modes 03h, 12h and 13h
+   (VSYNC.COM). Not modelled: the split of the line into display and
+   blanking (the CRTC's is kept). */
 #define F65535_FREF 14318180.0
 
 static double
@@ -1086,6 +1081,7 @@ f65535_timing(f65535_t *f65535, svga_t *svga)
     if (freq < 1000000.0)
         freq = 1000000.0; /* keep the timer sane */
     svga->clock = (cpuclock * (double) (1ULL << 32)) / freq;
+    svga->vsync_lines = 0;
 
     if (fp) {
         int ht = xr[0x1b] + 5;
@@ -1107,6 +1103,9 @@ f65535_timing(f65535_t *f65535, svga_t *svga)
             svga->clock      = line / dots;
             svga->vtotal     = vt;
             svga->vsyncstart = vs;
+            /* XR67 bits 3-0 = (XR66 + width) & 0Fh; the real PC110 shows
+               one line (50 us, VSYNC.COM) */
+            svga->vsync_lines = ((xr[0x67] - xr[0x66]) & 0x0f) ? ((xr[0x67] - xr[0x66]) & 0x0f) : 16;
             if (svga->vblankstart > vt)
                 svga->vblankstart = vs;
         }
@@ -1189,11 +1188,6 @@ f65535_out(uint16_t addr, uint8_t val, void *priv)
     uint8_t   old;
     uint8_t   mask;
 
-    /* Standby: "CPU interface to display memory and internal registers is
-       inactive" (XR52 bit 6 description) */
-    if (f65535->standby)
-        return;
-
     /* XRX/XR: fixed at 3D6h/3D7h, not moved by the mono/colour selection
        ("always enabled after reset (at 3D6/3D7h)", data sheet) */
     if (addr == 0x3d6) {
@@ -1241,6 +1235,7 @@ f65535_out(uint16_t addr, uint8_t val, void *priv)
             case 0x64:
             case 0x65:
             case 0x66:
+            case 0x67:
                 svga_recalctimings(svga);
                 break;
             case 0x61:
@@ -1314,9 +1309,6 @@ f65535_in(uint16_t addr, void *priv)
     svga_t   *svga   = &f65535->svga;
     uint8_t   ret    = 0xff;
 
-    if (f65535->standby)
-        return 0xff; /* Standby: nobody drives the bus */
-
     if (addr == 0x3d6)
         return f65535->xr_index;
     if (addr == 0x3d7)
@@ -1370,10 +1362,10 @@ f65535_in(uint16_t addr, void *priv)
     return ret;
 }
 
-/* Standby: STNDBY# low or XR52 bit 4. Registers, palette and display memory
-   are kept (a static device; the DRAM is refreshed), but neither the CPU
-   (I/O: f65535_in/out; memory: the windows are taken away) nor the display
-   gets anything from the chip. */
+/* Standby: STNDBY# low or XR52 bit 4. Nothing is shown. The data sheet has
+   the CPU interface inactive too, but the real PC110 in Standby (VPWR.COM,
+   after BL=A4h AL=2, PLUTO 06h = EDh) reads 3CCh = 67h, XR00 = C1h and the
+   text at B800:0000 as usual, so the CPU keeps its access here. */
 static void
 f65535_update_standby(f65535_t *f65535)
 {
@@ -1383,7 +1375,6 @@ f65535_update_standby(f65535_t *f65535)
     if (sb == f65535->standby)
         return;
     f65535->standby = sb;
-    f65535_recalc_mapping(f65535);
     svga->fullchange = changeframecount;
 }
 

@@ -105,6 +105,7 @@ typedef struct svga_t {
     int scanline;
     int linepos;
     int vslines;
+    int vsync_lines; /* > 0: the vertical retrace lasts this many lines (else CR11) */
     int linecountff;
     int oddeven;
     int cursorvisible;
