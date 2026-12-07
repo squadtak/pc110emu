@@ -708,6 +708,27 @@ smm_seg_load(x86seg *s)
     cpu_mark_64k_status(s);
 }
 
+/* The SL-enhanced 486 keeps Intel's layout of the dword at FF00h (as the
+   Pentium, Intel SDM): FF00h = the I/O instruction restart word (00h on
+   entry; the handler writes FFh to have RSM run the I/O instruction that
+   caused the SMI again), FF02h = the auto HALT restart word. The other
+   CPUs on this map keep 86Box's former use of the low word for the HALT. */
+static int
+smm_sl_layout(void)
+{
+    return (cpu_s->cpu_type == CPU_i486SX_SLENH) || (cpu_s->cpu_type == CPU_i486DX_SLENH);
+}
+
+static int
+smm_p5_halt_restart(uint32_t *saved_state)
+{
+    uint32_t v = saved_state[SMRAM_FIELD_P5_AUTOHALT_RESTART];
+
+    if (smm_sl_layout())
+        return ((v & 0xffff) == 0x00ff) ? 0 : ((v >> 16) & 1);
+    return v & 0xffff;
+}
+
 static void
 smram_save_state_p5(uint32_t *saved_state, int in_hlt)
 {
@@ -717,7 +738,16 @@ smram_save_state_p5(uint32_t *saved_state, int in_hlt)
     for (uint8_t n = 0; n < 8; n++)
         saved_state[SMRAM_FIELD_P5_EAX - n] = cpu_state.regs[n].l;
 
-    if (in_hlt)
+    if (smm_sl_layout()) {
+        saved_state[SMRAM_FIELD_P5_AUTOHALT_RESTART] = in_hlt ? 0x00010000 : 0;
+        /* an SMI raised by an I/O cycle (an I/O trap): where to run the
+           instruction again (string I/O: the registers as they are now) */
+        saved_state[SMRAM_FIELD_P5_IO_RESTART_EIP] = io_cycle_smi ? cpu_state.oldpc : 0;
+        saved_state[SMRAM_FIELD_P5_IO_RESTART_ESI] = ESI;
+        saved_state[SMRAM_FIELD_P5_IO_RESTART_ECX] = ECX;
+        saved_state[SMRAM_FIELD_P5_IO_RESTART_EDI] = EDI;
+        io_cycle_smi = 0;
+    } else if (in_hlt)
         saved_state[SMRAM_FIELD_P5_AUTOHALT_RESTART] = 1;
     else
         saved_state[SMRAM_FIELD_P5_AUTOHALT_RESTART] = 0;
@@ -806,7 +836,10 @@ smram_restore_state_p5(uint32_t *saved_state)
     for (uint8_t n = 0; n < 8; n++)
         cpu_state.regs[n].l = saved_state[SMRAM_FIELD_P5_EAX - n];
 
-    if (saved_state[SMRAM_FIELD_P5_AUTOHALT_RESTART] & 0xffff)
+    if (smm_sl_layout() && ((saved_state[SMRAM_FIELD_P5_AUTOHALT_RESTART] & 0xffff) == 0x00ff) &&
+        saved_state[SMRAM_FIELD_P5_IO_RESTART_EIP])
+        cpu_state.pc = saved_state[SMRAM_FIELD_P5_IO_RESTART_EIP]; /* I/O instruction restart */
+    else if (smm_p5_halt_restart(saved_state))
         cpu_state.pc = saved_state[SMRAM_FIELD_P5_EIP] - 1;
     else
         cpu_state.pc = saved_state[SMRAM_FIELD_P5_EIP];
@@ -1562,6 +1595,16 @@ enter_smm(int in_hlt)
         smram_backup_all();
         smram_recalc_all(0);
 
+        /* A board whose SMRAM is not cacheable (cpu_smm_uncached): the
+           486SL's SMI latency (Intel's SL Architecture, ch. 4: 200 clocks
+           of microcode, a 3-2-2-2 burst to fill the prefetch queue and 59
+           double word writes of 2 clocks = 327 clocks), and SMM code runs
+           with memory timings. */
+        if (cpu_smm_uncached) {
+            cycles -= 327;
+            cpu_update_waitstates();
+        }
+
         /* A20 is unmasked before the save state is written: SMRAM above
            1 MiB with bit 20 set in its address (e.g. FFFE0000h) must be
            reachable for an SMI raised with the A20 gate closed. RSM puts
@@ -1826,7 +1869,7 @@ leave_smm(void)
         smram_restore_state_cyrix(saved_state);
     else if (is_pentium || is_am486) { /* Am486 / 5x86 / Intel P5 (Pentium) */
         smram_restore_state_p5(saved_state);
-        restart = saved_state[SMRAM_FIELD_P5_AUTOHALT_RESTART] & 0xffff;
+        restart = smm_p5_halt_restart(saved_state);
     } else if (is_k5 || is_k6) { /* AMD K5 and K6 */
         smram_restore_state_amd_k(saved_state);
         restart = saved_state[SMRAM_FIELD_AMD_K_AUTOHALT_RESTART] & 0xffff;
@@ -1851,6 +1894,13 @@ leave_smm(void)
     if (!nested) {
         in_smm = 0;
         smram_recalc_all(1);
+
+        /* RSM on the 486SL: 262 clocks of microcode, 57 double word reads
+           and 2 word writes of 2 clocks = 380 clocks (see enter_smm()) */
+        if (cpu_smm_uncached) {
+            cycles -= 380;
+            cpu_update_waitstates();
+        }
 
         /* SMI# never went high: the next SMI, as RSM finishes. */
         if (is_gxm && gxm.smi_pin && gxm.smi_pin()) {

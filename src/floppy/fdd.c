@@ -1120,6 +1120,10 @@ fdd_set_motor_enable(void *priv, int motor_enable)
     fdd_drive_t *drv = (fdd_drive_t *) priv;
 
     fdd_log("fdd_set_motor_enable(%d, %d)\n", drv->id, motor_enable);
+    /* an unpowered drive keeps still; the line takes effect at power on */
+    drv->motor_req = !!motor_enable;
+    if (drv->unpowered)
+        motor_enable = 0;
     fdd_audio_set_motor_enable(drv, motor_enable);
 
     if (motor_enable && !drv->motoron) {
@@ -1132,6 +1136,28 @@ fdd_set_motor_enable(void *priv, int motor_enable)
         fdd_ready_cancel(drv);
     } else
         drv->motoron = motor_enable;
+}
+
+/* The drive's power supply (a machine that switches it, e.g. the IBM
+   PC110's SMOUT3): without power the motor stops and the drive gives no
+   ready or index signals; when the power comes back the motor follows the
+   controller's motor line again. */
+void
+fdd_set_power(void *priv, int on)
+{
+    fdd_drive_t *drv = (fdd_drive_t *) priv;
+    int          req = drv->motor_req;
+
+    if (drv->unpowered == !on)
+        return;
+    if (!on) {
+        fdd_set_motor_enable(drv, 0);
+        drv->motor_req = req;
+        drv->unpowered = 1;
+    } else {
+        drv->unpowered = 0;
+        fdd_set_motor_enable(drv, req);
+    }
 }
 
 static void

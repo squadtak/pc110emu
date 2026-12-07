@@ -214,6 +214,7 @@ int reg_op_waitstates; /* Extra cycles added to pure register/branch instruction
                            this is compensated too. Set by inboard386.c the same way as
                            io_waitstates. */
 int cpu_cache_int_enabled;
+int cpu_smm_uncached; /* the board's SMRAM is not cacheable (set by the machine) */
 int cpu_cache_ext_enabled;
 int cpu_old_paging;
 int cpu_isa_speed;
@@ -5681,7 +5682,7 @@ cpu_update_waitstates(void)
         else
             cpu_prefetch_width = cpu_16bitbus ? 2 : 4;
 
-        if (cpu_cache_int_enabled) {
+        if (cpu_cache_int_enabled && !(in_smm && cpu_smm_uncached)) {
             /* Disable prefetch emulation */
             cpu_prefetch_cycles = 0;
         } else if (cpu_cache_ext_enabled) {

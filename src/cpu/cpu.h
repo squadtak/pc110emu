@@ -688,6 +688,7 @@ extern int io_waitstates;
 extern int reg_op_waitstates;
 extern int cpu_old_paging;
 extern int cpu_cache_int_enabled;
+extern int cpu_smm_uncached;
 extern int cpu_cache_ext_enabled;
 extern int cpu_isa_speed;
 extern int cpu_pci_speed;

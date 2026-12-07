@@ -41,6 +41,7 @@ extern "C" {
 extern int fdd_swap;
 
 extern void fdd_set_motor_enable(void *priv, int motor_enable);
+extern void fdd_set_power(void *priv, int on);
 extern void fdd_do_seek(void *priv, int track);
 extern void fdd_forced_seek(void *priv, int track_diff);
 extern void fdd_seek(void *priv, int track_diff);
@@ -321,6 +322,8 @@ typedef struct fdd_drive_t {
 #endif
 
     uint64_t           motoron;
+    uint8_t            unpowered; /* the drive's supply is cut (fdd_set_power) */
+    uint8_t            motor_req; /* the motor line from the controller */
 
     fdd_pending_op_t   pending;
 
