@@ -151,6 +151,9 @@ typedef struct pc110_t {
     uint8_t standby;     /* CPU stopped by a block 2 FDh read (standby) */
     uint8_t bus_hung;    /* CPU stopped for good by an access to RAS1 (pc110_dram_hang) */
     uint16_t idle_count; /* system idle timer (F2h:F3h), 4.096 s ticks */
+    uint8_t  smi_armed;  /* 82360SL: SMI# may be asserted (until SMI_CLR, BDh) */
+    uint16_t apwr_count; /* auto power-off timer (F0h:F1h), 4.096 s ticks */
+    pc_timer_t apwr_warn; /* its warning timer (F4h, 128 ms units) */
     pc_timer_t smi_tick; /* software SMI timer (B6h bit 0, BFh, source B7h bit 0) */
     double     ssmi_total_us; /* its timeout when started / last BFh write */
     pc_timer_t stat_timer; /* status check timer (B6h bit 1, F6h s, source B7h bit 1) */
@@ -208,22 +211,6 @@ pc110_smram_update(pc110_t *dev)
 {
     smram_enable(dev->smram, 0x00030000, 0x00030000, 0x10000, !!(dev->reg302 & 0x0008), 1);
     flushmmucache();
-}
-
-static inline uint8_t
-pc110_smram_byte(pc110_t *dev, uint32_t off)
-{
-    return dev->smram->mapping.exec ? dev->smram->mapping.exec[off] : 0x00;
-}
-
-/* SMI routing is evidently off until the handler is installed (early POST
-   issues SMI requests before that): raise SMI only once the handler entry
-   (JMP FAR 3800:xxxx) is in place. */
-static int
-pc110_smm_ready(pc110_t *dev)
-{
-    return (pc110_smram_byte(dev, 0x8000) == 0xea) && (pc110_smram_byte(dev, 0x8003) == 0x00) &&
-           (pc110_smram_byte(dev, 0x8004) == 0x38);
 }
 
 /* ---- DRAM decode (chipset registers 02h/03h) ---------------------------------
@@ -1013,6 +1000,8 @@ pc110_smi_port_read(uint16_t port, void *priv)
     return (port == dev->smi_port) ? 0x80 : 0x00;
 }
 
+static void pc110_pm_smi(pc110_t *dev, uint8_t src);
+
 static void
 pc110_smi_port_write(uint16_t port, uint8_t val, void *priv)
 {
@@ -1025,13 +1014,10 @@ pc110_smi_port_write(uint16_t port, uint8_t val, void *priv)
     if (pc110_smmlog || pc110_smilog) {
         pc110_log("PC110: SMI request BX=%04X CX=%04X DX=%04X from %04X:%04X AX=%04X SI=%04X DI=%04X BP=%04X ES=%04X DS=%04X B5=%02X\n", BX, CX, DX, CS, cpu_state.pc, AX, SI, DI, BP, ES, DS, dev->block2[0xb5]);
     }
-    if (dev->block2[0xb5] & 0x04) {
-        /* SMI source status (block 2, B7h) bit 5 = software SMI; the
-           handler for that source reads the saved EAX (5380h) and
-           dispatches on BX. */
-        dev->block2[0xb7] |= 0x20;
-        smi_raise();
-    }
+    /* SMI source status (block 2, B7h) bit 5 = software SMI (ASMI, enabled
+       by B5h bit 2); the handler for that source reads the saved EAX
+       (5380h) and dispatches on BX. */
+    pc110_pm_smi(dev, 0x20);
 }
 
 static void
@@ -1236,24 +1222,91 @@ static int pc110_iolog = 0;
    the real board (SMITIME S: 124, 249, ... 874 ms). */
 #define PC110_SSMI_UNIT_US (32.0 * 1000000.0 / 32768.0)
 
+/* ---- 82360SL SMI logic (block 2 B6h/B7h/BDh) ----
+   SM_REQ_STS (B7h) bits 0-6 are the SMI sources: 0 SSMI (software SMI
+   timer), 1 HW_SUSREQ (suspend request: suspend/resume button, battery,
+   auto power-off), 2 GSTDBY (global standby timer), 3 LSTDBY (local
+   standby timers), 4 LTRP (local I/O traps), 5 ASMI (software SMI port),
+   6 EXTSMI. A source sets its bit only when enabled: SM_REQ_CNTRL (B6h)
+   bit 7 enables power management as a whole and bits 1-6 the sources
+   (bit 0 runs the SSMI timer itself, bit 5 is the warning beep, not a
+   source; ASMI is enabled by SYS_EVNT_CFG2 B5h bit 2). SMI# is asserted
+   while a status bit is set; after asserting it the 82360SL waits for a
+   write to SMI_CLR (BDh), the last thing the handler does before RSM
+   (3800:5BB7), and asserts it again then if a source is still set.
+   B7h bit 7 is SYS_IN_STDBY, set and cleared by software. */
+static void
+pc110_smi_assert(pc110_t *dev)
+{
+    if (!dev->smi_armed || !(dev->block2[0xb7] & 0x7f))
+        return;
+    dev->smi_armed = 0;
+    smi_raise();
+}
+
+static int
+pc110_smi_enabled(pc110_t *dev, uint8_t src)
+{
+    uint8_t cntrl = dev->block2[0xb6];
+
+    switch (src) {
+        case 0x20:
+            return !!(dev->block2[0xb5] & 0x04);
+        case 0x01:
+            return !!(cntrl & 0x80);
+        default:
+            return (cntrl & 0x80) && (cntrl & src);
+    }
+}
+
 static void
 pc110_pm_smi(pc110_t *dev, uint8_t src)
 {
-    dev->block2[0xb7] |= src;
-    /* B5h bit 0 enables these SMIs: the standby handler clears it before
-       stopping the CPU (3800:1531-153C) and sets it again after, so the
-       status timer does not end the standby; a source that comes meanwhile
-       waits in B7h (see the B5h write) */
-    if (!(dev->block2[0xb5] & 0x01))
+    if (!pc110_smi_enabled(dev, src))
         return;
-    if (pc110_smm_ready(dev)) {
-        /* an SMI also starts a stopped CPU again (CPU idle, standby) */
-        if (dev->standby) {
-            dev->standby  = 0;
-            cpu_power_off = 0;
-        }
-        smi_raise();
+    dev->block2[0xb7] |= src;
+    /* A suspend request is also a stop-break event: it ends a stop clock
+       (standby) when stop-break events are on (STP_BRK_CFG2 B2h bit 0).
+       Only a request with a cause in SPND_STS (B8h bit 0 auto power-off,
+       1 battery low, 2 button = lid): the 8 s status check (F6h, no cause)
+       leaves the standby alone, or the battery standby would end within
+       8 s. */
+    if ((src == 0x02) && (dev->block2[0xb8] & 0x07) && dev->standby && (dev->block2[0xb2] & 0x01)) {
+        dev->standby  = 0;
+        cpu_power_off = 0;
+        if (pc110_smmlog)
+            pc110_log("PC110: standby ends (HW_SUSREQ)\n");
     }
+    pc110_smi_assert(dev);
+}
+
+/* Auto power-off (82360SL): while SYS_IN_STDBY (B7h bit 7) is set and
+   APWR_TMR is enabled (F0h bit 7), APWR_TMR counts ((F0h & 7Fh) << 8 | F1h)
+   4.096 s units with no system event; then SUS_WRN_TMR_APWR (F4h, 128 ms
+   units) runs and ends in HW_SUSREQ with APWR_OFF_SUSREQ (SPND_STS B8h
+   bit 0). A count of 0 is taken as off. */
+static void
+pc110_apwr_warn(void *priv)
+{
+    pc110_t *dev = (pc110_t *) priv;
+
+    if (!(dev->block2[0xb7] & 0x80) || !(dev->block2[0xf0] & 0x80))
+        return;
+    if (pc110_smmlog)
+        pc110_log("PC110: auto power-off (HW_SUSREQ)\n");
+    dev->block2[0xb8] |= 0x01;
+    pc110_pm_smi(dev, 0x02);
+}
+
+/* A system event (an IRQ enabled in SYS_EVNT_CFG0/1, B3h/B4h, with
+   SYS_EVNT_EN, B5h bit 0) reloads the global standby and auto power-off
+   timers and stops the power-off warning. */
+static void
+pc110_sys_event(pc110_t *dev)
+{
+    dev->idle_count = 0;
+    dev->apwr_count = 0;
+    timer_disable(&dev->apwr_warn);
 }
 
 static void
@@ -1332,7 +1385,9 @@ pc110_smi_tick(void *priv)
        (82360SL: SYS_IN_STDBY); here bit 7 comes with this first SMI. */
     if (dev->resume_pending) {
         dev->resume_pending = 0;
-        pc110_pm_smi(dev, 0x80);
+        dev->block2[0xb7] |= 0x80;
+        dev->smi_armed = 0;
+        smi_raise();
     } else
         pc110_pm_smi(dev, 0x01);
 }
@@ -1376,6 +1431,20 @@ pc110_pm_tick(void *priv)
     pc110_t *dev = (pc110_t *) priv;
     uint8_t  out = 0;
 
+    /* SYS_IN_STDBY (B7h bit 7) blocks local and further global standby
+       requests (their timers hold); the auto power-off timer runs instead */
+    if (dev->block2[0xb7] & 0x80) {
+        uint16_t lim = ((dev->block2[0xf0] & 0x7f) << 8) | dev->block2[0xf1];
+
+        if ((dev->block2[0xf0] & 0x80) && lim && !timer_is_enabled(&dev->apwr_warn) &&
+            (++dev->apwr_count >= lim)) {
+            dev->apwr_count = 0;
+            timer_set_delay_u64(&dev->apwr_warn,
+                                (uint64_t) ((dev->block2[0xf4] ? dev->block2[0xf4] : 256) * 128000.0 * TIMER_USEC));
+        }
+        timer_on_auto(&dev->pm_timer, PC110_PM_TICK_US);
+        return;
+    }
     for (int n = 0; n < 6; n++) {
         if (!(dev->block2[0xb9] & (1 << n)) || !dev->pm_count[n])
             continue;
@@ -1391,8 +1460,8 @@ pc110_pm_tick(void *priv)
     /* The system idle timer: F2h:F3h in 4.096 s units, written by the SMM
        from the power profile (3800:0C4D: minutes from the virtual registers
        through 3800:0D09); on battery 0093h = 10 min, on AC 0 = off. Taken
-       as counting while no user activity comes (the IRQs BOWMAN watches,
-       pc110_irq_hook) and ending in SMI source B7h bit 2, whose handler
+       as the 82360SL GSTDBY_TMR: reloaded by system events (pc110_irq_hook)
+       and ending in SMI source B7h bit 2, whose handler
        (3800:248B -> 14BC) is the standby. */
     {
         uint16_t lim = (dev->block2[0xf2] << 8) | dev->block2[0xf3];
@@ -1523,10 +1592,21 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
             if (dev->block2_gate) {
                 uint8_t i = dev->block2_index;
 
-                if (i == 0xb7)
-                    /* SMI source status: write 0 to acknowledge a source */
-                    dev->block2[0xb7] &= val;
-                else {
+                if (i == 0xb7) {
+                    /* SM_REQ_STS: bits 0-6 are cleared by writing 0, bit 7
+                       (SYS_IN_STDBY) is plain read/write; setting it starts
+                       the auto power-off count from 0 */
+                    if (val & ~dev->block2[0xb7] & 0x80) {
+                        dev->apwr_count = 0;
+                        timer_disable(&dev->apwr_warn);
+                    }
+                    dev->block2[0xb7] = (dev->block2[0xb7] & val & 0x7f) | (val & 0x80);
+                } else if (i == 0xbd) {
+                    /* SMI_CLR: SMI# may be asserted again, at once if a
+                       source is still pending */
+                    dev->smi_armed = 1;
+                    pc110_smi_assert(dev);
+                } else {
                     uint8_t old = dev->block2[i];
 
                     /* FBh bits 4-3 are status inputs: the SMM handler
@@ -1553,8 +1633,10 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
                     }
                     if ((i == 0xb6) && (val & ~old & 0x02))
                         pc110_stat_start(dev);
-                    if ((i == 0xb5) && (val & ~old & 0x01) && (dev->block2[0xb7] & 0x1f) && pc110_smm_ready(dev))
-                        smi_raise(); /* sources that waited while B5h bit 0 was off */
+                    /* taking HW_SUSREQ_EN low clears the suspend/resume
+                       button flip-flop (SPND_STS B8h bit 2) */
+                    if ((i == 0xb6) && (old & ~val & 0x02))
+                        dev->block2[0xb8] &= ~0x04;
                     /* B6h bit 0: the software SMI timer (pc110_ssmi_start) */
                     if (i == 0xb6) {
                         if (val & ~old & 0x01)
@@ -1727,7 +1809,7 @@ pc110_regs_init(pc110_t *dev)
         { 0xa2, 0x11 }, { 0xa3, 0x70 }, { 0xa4, 0x02 }, { 0xa5, 0x01 },
         { 0xa6, 0x00 }, { 0xa7, 0x20 }, { 0xa8, 0x0b }, { 0xb0, 0xba },
         { 0xb1, 0x9e }, { 0xb2, 0xf0 }, { 0xb3, 0x5a }, { 0xb4, 0x50 },
-        { 0xb5, 0xf1 }, { 0xb6, 0xda }, { 0xb7, 0x00 }, { 0xb8, 0x00 },
+        { 0xb5, 0xf1 }, { 0xb6, 0x00 }, { 0xb7, 0x00 }, { 0xb8, 0x00 },
         { 0xb9, 0x40 }, { 0xba, 0x00 }, { 0xbb, 0x00 }, { 0xbc, 0x02 },
         { 0xbe, 0x10 }, { 0xbf, 0x14 }, { 0xc0, 0x00 }, { 0xc1, 0x00 },
         { 0xc2, 0x00 }, { 0xc8, 0xf2 }, { 0xc9, 0x03 }, { 0xca, 0xa1 },
@@ -1766,6 +1848,8 @@ pc110_regs_init(pc110_t *dev)
     for (i = 0; i < (int) (sizeof(block2_init) / sizeof(block2_init[0])); i++)
         dev->block2[block2_init[i].i] = block2_init[i].v;
     pc110_smi_port_map(dev);
+    dev->smi_armed  = 1;
+    dev->apwr_count = 0;
 
     memset(dev->eced, 0x00, sizeof(dev->eced));
     for (i = 0; i < (int) (sizeof(eced_init) / sizeof(eced_init[0])); i++)
@@ -2201,18 +2285,25 @@ pc110_irq_hook(uint16_t num)
 
     if (!dev)
         return;
-    if (num & 0xdefa) {
+    if (num & 0xdefa)
         dev->eca[0x01] &= ~0x01;
-        dev->idle_count = 0;
-    }
-    /* The stopped CPU starts again on:
+    /* 82360SL system events: an IRQ enabled in SYS_EVNT_CFG0/1 (B3h
+       IRQ0-7, B4h IRQ8-15; 5Ah/50h on the real board: IRQ1, 3, 4, 6, 12,
+       14) with SYS_EVNT_EN (B5h bit 0, which the standby handler takes low
+       while the CPU is stopped, 3800:1531-153C) */
+    if ((dev->block2[0xb5] & 0x01) && (num & ((dev->block2[0xb4] << 8) | dev->block2[0xb3])))
+        pc110_sys_event(dev);
+    /* Stop-break events end the stop clock (FDh read) with no SMI; the
+       CPU goes on after the read. With STP_BRK_EN (B2h bit 0):
        - any IRQ when B2h bit 3 is set: the CPU idle of the idle SMIs
          (3800:0A70 sets B2h = F9h, leaves B0h/B1h; DOS waiting for the
          floppy needs IRQ6 and the clock IRQ0 to go on),
-       - otherwise an IRQ enabled in B0h (IRQ0-7) / B1h (IRQ8-15): the
-         standby (3800:1513-154A writes them as the wake-up IRQs minus those
-         masked in the PICs, and B2h bit 0 only). */
-    if (dev->standby && (num & ((dev->block2[0xb2] & 0x08) ? 0xffff : ((dev->block2[0xb1] << 8) | dev->block2[0xb0])))) {
+       - otherwise an IRQ enabled in STP_BRK_CFG0/1, B0h (IRQ0-7) / B1h
+         (IRQ8-15): the standby (3800:1513-154A writes them as the wake-up
+         IRQs minus those masked in the PICs).
+       HW_SUSREQ is one too (pc110_pm_smi). */
+    if (dev->standby && (dev->block2[0xb2] & 0x01) &&
+        (num & ((dev->block2[0xb2] & 0x08) ? 0xffff : ((dev->block2[0xb1] << 8) | dev->block2[0xb0])))) {
         dev->standby  = 0;
         cpu_power_off = 0;
         if (pc110_smmlog)
@@ -2261,11 +2352,7 @@ pc110_kbc_event(void)
        per DBB1 byte) and nothing writes it, so a read releases it (see the
        15EBh read). Idle 27h = FFh on the real board. */
     dev->eca[0x27] &= ~0x02;
-    if ((pc110_smram_byte(dev, 0x8000) == 0xea) && (pc110_smram_byte(dev, 0x8003) == 0x00) &&
-        (pc110_smram_byte(dev, 0x8004) == 0x38)) {
-        dev->block2[0xb7] |= 0x40;
-        smi_raise();
-    }
+    pc110_pm_smi(dev, 0x40); /* EXTSMI, enabled by B6h bit 6 */
 }
 
 static void *
@@ -2309,6 +2396,7 @@ pc110_init(UNUSED(const device_t *info))
     timer_add(&dev->smi_tick, pc110_smi_tick, dev, 0);
     timer_add(&dev->stat_timer, pc110_stat_tick, dev, 0);
     timer_add(&dev->lid_timer, pc110_lid_smi, dev, 0);
+    timer_add(&dev->apwr_warn, pc110_apwr_warn, dev, 0);
     pc110_stat_start(dev); /* B6h bit 1 is set from power-on */
     timer_on_auto(&dev->pm_timer, PC110_PM_TICK_US);
     if (lf && !pc110_logf)
@@ -2397,6 +2485,7 @@ pc110_close(void *priv)
     timer_disable(&dev->ui_timer);
     pc110_power_state = 2;
     timer_disable(&dev->lid_timer);
+    timer_disable(&dev->apwr_warn);
     smram_del(dev->smram);
     free(dev->font);
     free(dev->upper);
