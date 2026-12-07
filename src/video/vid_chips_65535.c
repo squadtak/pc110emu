@@ -14,9 +14,30 @@
  *          (emu/89G6405_65535A.pdf), "Extension Register Summary" and the
  *          XR descriptions.
  *
- *          Step 2a: the VGA core and the XR register file. The XR values
- *          are stored and read back; the panel side (FRC/dither, SmartMap,
- *          compensation/centering) is not modelled yet.
+ *          There is no video BIOS file: the PC110's own video BIOS ("Chips
+ *          65535 VGA 32KB BIOS Version 2.0.2", in the system flash at
+ *          E0000h, mapped at C0000h by the chipset's ROMSET and shadowed
+ *          there by POST; m_at_pc110.c) sets every mode and register.
+ *
+ *          Modelled:
+ *            - XR register file: what reads back, the read-only XR00/XR01
+ *              (C1h/DEh), data sheet reset values.
+ *            - Memory: extended mapping (XR0B bit 0, XR10), packed chain-4
+ *              (bit 2), dual mapping (bit 1, XR11), linear (bits 4/5, XR08),
+ *              8-bit path (XR28 bit 4), 4bpp packed, high colour (XR06),
+ *              XR0C/XR04 bit 2 (start address above 256 KiB), XR0D,
+ *              XR16/XR17 overflow bits.
+ *            - Output: CRT or panel (XR51 bit 2), panel off/standby (XR52
+ *              bits 3/4), the dock's CRT sensed through the DAC comparator
+ *              (3C2h bit 4), the machine's power switch.
+ *            - Panel: size (XR1C/65/68), colour or grey (XR06), FRC and
+ *              dither (XR4F/XR50), SmartMap and text enhancement (XR61),
+ *              polarity (XR61/63 bit 7), horizontal/vertical compensation,
+ *              centering and stretching (XR55-59, f65535_vmap()).
+ *          Not modelled: the clock synthesizer (XR30-33, XR44; the timing
+ *          uses the standard VGA clocks), DPMS (XR73), the 3.3 V tables
+ *          (XR6C), and the panel's own response (STN smear and contrast,
+ *          by choice: each mode should look as it is meant to).
  */
 #include <stdarg.h>
 #include <stdio.h>
