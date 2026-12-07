@@ -1630,6 +1630,12 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
             break;
         case 0x35eb:
             dev->ecb[dev->ecb_index] = val;
+            /* 06h bit 7 = VGACONT_STNDBY# (1 = low), bit 4 = the panel off
+               (vid_chips_65535.c) */
+            if (dev->ecb_index == 0x06) {
+                f65535_set_stndby(val & 0x80);
+                f65535_set_panel_power(!(val & 0x10));
+            }
             break;
         default:
             break;
@@ -1719,6 +1725,8 @@ pc110_regs_init(pc110_t *dev)
     dev->ecb[0x09] = 0xf7; dev->ecb[0x0b] = 0xfc; dev->ecb[0x13] = 0xe8;
     dev->ecb[0x14] = 0x35; dev->ecb[0x15] = 0x04;
     dev->ecb[0x10] = 0x00; dev->ecb[0x11] = 0x00; /* real: 00h 00h (12h: 80h) */
+    f65535_set_stndby(0);
+    f65535_set_panel_power(1);
 
     /* BOWMAN register file. The registers the BIOS does not set are as the
        real board reads them (REGDUMP, hwnotes/BOWMAN_PLUTO.md; no dock, AC

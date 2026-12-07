@@ -27,17 +27,24 @@
  *              8-bit path (XR28 bit 4), 4bpp packed, high colour (XR06),
  *              XR0C/XR04 bit 2 (start address above 256 KiB), XR0D,
  *              XR16/XR17 overflow bits.
- *            - Output: CRT or panel (XR51 bit 2), panel off/standby (XR52
- *              bits 3/4), the dock's CRT sensed through the DAC comparator
- *              (3C2h bit 4), the machine's power switch.
+ *            - Clocks: the VCLK/MCLK synthesizer (XR30-33), the dot clock
+ *              select (MSR / XR54 bits 3-2), the panel's own frame timing
+ *              (XR1B, XR64-66) in flat panel mode (f65535_timing()).
+ *            - Output: CRT or panel (XR51 bit 2), Panel Off (XR52 bit 3),
+ *              Standby (XR52 bit 4 and the STNDBY# pin from PLUTO 06h bit
+ *              7: no CPU access, nothing shown), the DAC off (XR06 bit 1),
+ *              DPMS (XR73), the panel's power (PLUTO 06h bit 4), the dock's
+ *              CRT sensed through the DAC comparator (3C2h bit 4), the
+ *              machine's power switch.
  *            - Panel: size (XR1C/65/68), colour or grey (XR06), FRC and
  *              dither (XR4F/XR50), SmartMap and text enhancement (XR61),
  *              polarity (XR61/63 bit 7), horizontal/vertical compensation,
  *              centering and stretching (XR55-59, f65535_vmap()).
- *          Not modelled: the clock synthesizer (XR30-33, XR44; the timing
- *          uses the standard VGA clocks), DPMS (XR73), the 3.3 V tables
- *          (XR6C), and the panel's own response (STN smear and contrast,
- *          by choice: each mode should look as it is meant to).
+ *          Not modelled: XR44 and XR6C have no effect of their own (XR44
+ *          is the video BIOS's flags; XR6C sets output drive, and its bit 1
+ *          only reports the core voltage strap the BIOS uses to pick its
+ *          3.3 V clock values), and the panel's own response (STN smear and
+ *          contrast, by choice: each mode should look as it is meant to).
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -47,6 +54,7 @@
 #include <wchar.h>
 #define HAVE_STDARG_H
 #include <86box/86box.h>
+#include <86box/plat.h>
 #include <86box/io.h>
 #include <86box/mem.h>
 #include <86box/device.h>
@@ -73,6 +81,10 @@ typedef struct f65535_t {
     uint32_t      dual_bank[2], dual_half;
     uint32_t      lin_base;       /* window claimed through f65535_ldev_hook */
     uint32_t      lin_size;
+
+    double vclk2;   /* CLK2, the VCLK VCO output (Hz) */
+    double mclk;    /* the MCLK VCO output (Hz) */
+    int    standby; /* Standby mode: STNDBY# low or XR52 bit 4 */
 } f65535_t;
 
 /* The 65535 is a local bus device: in its linear window it asserts LDEV#
@@ -98,10 +110,53 @@ static f65535_t *f65535_cur = NULL;
    the device (hard reset), which sets it back to 1. */
 static int f65535_powered = 1;
 
+/* Lines from PLUTO (register 06h; the video BIOS's power save calls, INT 10h
+   AH=12h BL=94h/A4h, C000:2772/2C16):
+   - bit 7 drives VGACONT_STNDBY# (schematic: PLUTO -> 65535 pin 11
+     STNDBY#), 1 = low = Standby. The BIOS sets it last when it turns the
+     display off, and on the way back clears it, waits about 0.5 s (port 61h
+     bit 4, CX=8235h) and only then touches the chip again.
+   - bit 4, used by the BIOS only in flat panel mode (XR51 bit 2 = 1,
+     C000:2B6A), 1 = the panel off. PLUTO drives the LCD power and backlight
+     lines (LCD_VAA_EN, LCD_VEE_EN, BKLIT_*); which of them bit 4 is, is not
+     known, but any of them leaves the panel dark.
+   The real board runs with 06h = 6Ch (both 0). */
+static int f65535_stndby_pin  = 0; /* 1 = STNDBY# low */
+static int f65535_panel_power = 1;
+
+static void f65535_update_standby(f65535_t *f65535);
+
 void
 f65535_set_power(int on)
 {
     f65535_powered = !!on;
+}
+
+void
+f65535_set_stndby(int low)
+{
+    low = !!low;
+    if (low == f65535_stndby_pin)
+        return;
+    f65535_stndby_pin = low;
+    if (!f65535_cur)
+        return;
+    /* XR52 bit 4 (software Standby) "will also be reset when STNDBY# pin
+       goes active (low)": the only way out of it */
+    if (low)
+        f65535_cur->xr[0x52] &= ~0x10;
+    f65535_update_standby(f65535_cur);
+}
+
+void
+f65535_set_panel_power(int on)
+{
+    on = !!on;
+    if (on == f65535_panel_power)
+        return;
+    f65535_panel_power = on;
+    if (f65535_cur)
+        f65535_cur->svga.fullchange = changeframecount;
 }
 
 void
@@ -243,7 +298,23 @@ f65535_fp_size(f65535_t *f65535, int *w, int *h)
 static int
 f65535_fp_on(f65535_t *f65535)
 {
-    return (f65535->xr[0x51] & 0x04) && !(f65535->xr[0x52] & 0x18);
+    /* XR52 bit 3 Panel Off, bit 4 / STNDBY# Standby, the panel's power */
+    return (f65535->xr[0x51] & 0x04) && !(f65535->xr[0x52] & 0x18) && !f65535->standby && f65535_panel_power;
+}
+
+/* Whether the RGB outputs show a picture on a CRT (CRT mode, XR51 bit 2 =
+   0). Dark with:
+   - Panel Off (XR52 bit 3, "effective in both CRT and flat panel modes",
+     the RAMDAC inactive) or Standby;
+   - XR06 bit 1: the DAC disabled, RGB 3-stated;
+   - XR73 bits 1/3: HSYNC or VSYNC held at the XR73 bit 0/2 level (DPMS);
+     with a sync missing the monitor goes into its power saving state;
+   - no monitor (the dock's CRT). */
+static int
+f65535_crt_on(f65535_t *f65535)
+{
+    return !(f65535->xr[0x51] & 0x04) && !(f65535->xr[0x52] & 0x18) && !f65535->standby &&
+           !(f65535->xr[0x06] & 0x02) && !(f65535->xr[0x73] & 0x0a) && f65535->svga.cable_connected;
 }
 
 /* Vertical compensation (XR57 bit 0, with XR51 bit 6): how the source
@@ -675,8 +746,9 @@ f65535_text_override(void *priv)
 }
 
 /* vsync: show the panel frame. In CRT mode the picture goes to the dock's
-   VGA connector and is shown as a CRT when a monitor is there; otherwise
-   the screen is dark (panel off, no monitor). */
+   VGA connector and is shown as a CRT when a monitor shows it
+   (f65535_crt_on); otherwise the screen is dark (panel off, no monitor, DAC
+   off, DPMS, Standby). */
 static int
 f65535_blit_hook(svga_t *svga)
 {
@@ -687,7 +759,7 @@ f65535_blit_hook(svga_t *svga)
 
     if (!f65535_powered)
         on = 0; /* no power: dark, CRT included */
-    else if (!on && (f65535->xr[0x51] & 0x04) == 0 && svga->cable_connected)
+    else if (f65535_crt_on(f65535))
         return 0; /* the CRT */
     if (!svga->monitor->target_buffer || !f65535->fp_buf)
         return 0;
@@ -764,6 +836,14 @@ f65535_recalc_mapping(f65535_t *f65535)
 {
     svga_t *svga = &f65535->svga;
     uint8_t xr0b = f65535->xr[0x0b];
+
+    if (f65535->standby) {
+        /* no CPU access to display memory */
+        mem_mapping_disable(&svga->mapping);
+        mem_mapping_disable(&f65535->linear_mapping);
+        mem_mapping_disable(&f65535->dual_mapping);
+        return;
+    }
 
     svga->packed_chain4 = !!(xr0b & 0x04);
     svga->chain4        = !!(svga->seqregs[4] & 0x08);
@@ -945,6 +1025,94 @@ f65535_render_4bpp_packed(svga_t *svga)
     svga->memaddr &= svga->vram_display_mask;
 }
 
+/* ---- Clocks (data sheet "Clock Synthesizer", XR30-33) ------------------
+
+   Two PLLs from FREF = 14.31818 MHz (the PC110's 14.318 MHz oscillator;
+   XR01 bit 4 = 1: internal synthesis), one for the video clock (VCLK) and
+   one for the memory clock (MCLK):
+     FOUT = FREF * 4 * M / (PSN * N * 2^P)
+   M = XR31[6:0] + 2, N = XR32[6:0] + 2, PSN = 4 (XR30 bit 0 = 0) or 1, P =
+   XR30[3:1]. The register page gives P = 000-111 as divide by 1-128 and is
+   used here; the functional description's table has 101 = 3, which the
+   video BIOS never uses (its panel clock has P = 2, MCLK P = 1).
+   XR30-32 go to the VCO picked by XR33 bit 5 (0 VCLK, 1 MCLK) when XR32 is
+   written. The VCLK VCO is CLK2; CLK0/CLK1 are the fixed 25.175/28.322
+   MHz. MSR bits 3-2 pick the dot clock in CRT mode, XR54 bits 3-2 in flat
+   panel mode. CLK3 (11) is not described for the 65535; it is taken as
+   CLK2. XR33 bit 4 = 1: MCLK / 2 is the video clock. MCLK starts at 60
+   MHz ("On reset the MCLK is initialized to a 60MHz output"); the VCLK
+   VCO's reset value is not given and is taken from XR30-32 = 00h.
+   The FCR bit 1-0 / XR54 bit 5-4 variations of the clock select are not
+   modelled (the BIOS leaves them 0).
+
+   In flat panel mode (XR51 bit 2 = 1) the frame timing is the panel's: "used
+   in all flat panel modes" XR1B (FP horizontal total, + 5 characters),
+   XR64/XR65 (FP vertical total, + 2 lines) and XR66/XR65 (FP vertical sync
+   start, + 1). The PC110's panel (data sheet Table #3, 640x480 DD) runs
+   with XR1B = 59h, XR64/65 = E4h/07h at CLK2 = 15.0 MHz: 94 x 8 dots by 486
+   lines, about 41 Hz. With text compression (XR55 bits 0 and 2, 9-dot text
+   shown with 8 dots) a character takes 8 dots. Not modelled: the end of
+   the vertical sync (XR67; svga ends it by CR11) and the split of the line
+   into display and blanking (the CRTC's is kept). */
+#define F65535_FREF 14318180.0
+
+static double
+f65535_vco(uint8_t r30, uint8_t r31, uint8_t r32)
+{
+    double m   = (double) ((r31 & 0x7f) + 2);
+    double n   = (double) ((r32 & 0x7f) + 2);
+    double psn = (r30 & 0x01) ? 1.0 : 4.0;
+    double p   = (double) (1 << ((r30 >> 1) & 0x07));
+
+    return (F65535_FREF * 4.0 * m) / (psn * n * p);
+}
+
+static void
+f65535_timing(f65535_t *f65535, svga_t *svga)
+{
+    const uint8_t *xr  = f65535->xr;
+    int            fp  = !!(xr[0x51] & 0x04);
+    int            sel = fp ? ((xr[0x54] >> 2) & 3) : ((svga->miscout >> 2) & 3);
+    double         freq;
+
+    if (xr[0x33] & 0x10)
+        freq = f65535->mclk / 2.0;
+    else if (sel == 0)
+        freq = 25175000.0;
+    else if (sel == 1)
+        freq = 28322000.0;
+    else
+        freq = f65535->vclk2;
+    if (freq < 1000000.0)
+        freq = 1000000.0; /* keep the timer sane */
+    svga->clock = (cpuclock * (double) (1ULL << 32)) / freq;
+
+    if (fp) {
+        int ht = xr[0x1b] + 5;
+        int vt = (xr[0x64] | ((xr[0x65] & 0x01) << 8) | ((xr[0x65] & 0x20) << 4)) + 2;
+        int vs = (xr[0x66] | ((xr[0x65] & 0x04) << 6) | ((xr[0x65] & 0x80) << 2)) + 1;
+
+        /* before the BIOS has set them (XR51 bit 2 then is 0 anyway), keep
+           the CRTC's so the emulation does not stall */
+        if ((ht > svga->hdisp_time) && (vt > svga->dispend) && (vs < vt)) {
+            /* A line is ht characters at the panel clock. svga keeps
+               counting a line as the CRTC's htotal x char_width dots
+               (twice with SR01 bit 3); its horizontal blanking and
+               overscan come from the CRTC, so the CRTC values stay and the
+               dot time is set to give the panel's line time. */
+            int    chw  = ((svga->char_width == 9) && (xr[0x51] & 0x40) && ((xr[0x55] & 0x05) == 0x05)) ? 8 : svga->char_width;
+            double line = (double) ht * (double) chw * svga->clock;
+            double dots = (double) svga->htotal * (double) svga->char_width * ((svga->seqregs[1] & 0x08) ? 2.0 : 1.0);
+
+            svga->clock      = line / dots;
+            svga->vtotal     = vt;
+            svga->vsyncstart = vs;
+            if (svga->vblankstart > vt)
+                svga->vblankstart = vs;
+        }
+    }
+}
+
 static void
 f65535_recalctimings(svga_t *svga)
 {
@@ -964,6 +1132,8 @@ f65535_recalctimings(svga_t *svga)
         svga->split += 0x400;
     if (xr17 & 0x01)
         svga->htotal += 0x100;
+
+    f65535_timing(f65535, svga);
 
     svga->memaddr_latch |= (f65535->xr[0x0c] & 0x03) << 16;
     svga->vram_display_mask = (f65535->xr[0x04] & 0x04) ? svga->vram_mask : 0x3ffff;
@@ -1019,6 +1189,11 @@ f65535_out(uint16_t addr, uint8_t val, void *priv)
     uint8_t   old;
     uint8_t   mask;
 
+    /* Standby: "CPU interface to display memory and internal registers is
+       inactive" (XR52 bit 6 description) */
+    if (f65535->standby)
+        return;
+
     /* XRX/XR: fixed at 3D6h/3D7h, not moved by the mono/colour selection
        ("always enabled after reset (at 3D6/3D7h)", data sheet) */
     if (addr == 0x3d6) {
@@ -1030,15 +1205,29 @@ f65535_out(uint16_t addr, uint8_t val, void *priv)
         old  = f65535->xr[f65535->xr_index];
         f65535->xr[f65535->xr_index] = (old & ~mask) | (val & mask);
         switch (f65535->xr_index) {
+            case 0x52:
+                /* bit 4: software Standby */
+                f65535_update_standby(f65535);
+                fallthrough;
             case 0x06:
             case 0x28:
             case 0x4f:
             case 0x50:
             case 0x51:
-            case 0x52:
             case 0x53:
-                /* the panel colour path changes: redraw every line */
+            case 0x55:
+            case 0x73:
+                /* the panel colour path or the output changes: redraw
+                   every line */
                 svga->fullchange = changeframecount;
+                svga_recalctimings(svga);
+                break;
+            case 0x32:
+                /* XR30-32 go to the VCO XR33 bit 5 points at */
+                if (f65535->xr[0x33] & 0x20)
+                    f65535->mclk = f65535_vco(f65535->xr[0x30], f65535->xr[0x31], f65535->xr[0x32]);
+                else
+                    f65535->vclk2 = f65535_vco(f65535->xr[0x30], f65535->xr[0x31], f65535->xr[0x32]);
                 svga_recalctimings(svga);
                 break;
             case 0x04:
@@ -1046,6 +1235,12 @@ f65535_out(uint16_t addr, uint8_t val, void *priv)
             case 0x0d:
             case 0x16:
             case 0x17:
+            case 0x1b:
+            case 0x33:
+            case 0x54:
+            case 0x64:
+            case 0x65:
+            case 0x66:
                 svga_recalctimings(svga);
                 break;
             case 0x61:
@@ -1119,6 +1314,9 @@ f65535_in(uint16_t addr, void *priv)
     svga_t   *svga   = &f65535->svga;
     uint8_t   ret    = 0xff;
 
+    if (f65535->standby)
+        return 0xff; /* Standby: nobody drives the bus */
+
     if (addr == 0x3d6)
         return f65535->xr_index;
     if (addr == 0x3d7)
@@ -1172,6 +1370,23 @@ f65535_in(uint16_t addr, void *priv)
     return ret;
 }
 
+/* Standby: STNDBY# low or XR52 bit 4. Registers, palette and display memory
+   are kept (a static device; the DRAM is refreshed), but neither the CPU
+   (I/O: f65535_in/out; memory: the windows are taken away) nor the display
+   gets anything from the chip. */
+static void
+f65535_update_standby(f65535_t *f65535)
+{
+    svga_t *svga = &f65535->svga;
+    int     sb   = f65535_stndby_pin || (f65535->xr[0x52] & 0x10);
+
+    if (sb == f65535->standby)
+        return;
+    f65535->standby = sb;
+    f65535_recalc_mapping(f65535);
+    svga->fullchange = changeframecount;
+}
+
 static void
 f65535_reset(void *priv)
 {
@@ -1203,6 +1418,9 @@ f65535_reset(void *priv)
     memset(f65535->xr, 0x00, sizeof(f65535->xr));
     for (int i = 0; i < (int) (sizeof(xr_init) / sizeof(xr_init[0])); i++)
         f65535->xr[xr_init[i].i] = xr_init[i].v;
+    f65535->mclk    = 60000000.0;
+    f65535->vclk2   = f65535_vco(0x00, 0x00, 0x00);
+    f65535->standby = f65535_stndby_pin;
     f65535_recalc_mapping(f65535);
 }
 
