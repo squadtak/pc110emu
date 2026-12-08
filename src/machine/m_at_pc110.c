@@ -148,10 +148,8 @@ typedef struct pc110_t {
     uint8_t    pit_hi[3];  /* LSB/MSB flip-flop per channel */
 
     /* 82360SL internal bus unit (IBU) I/O registers, see pc110_ibu_read() */
-    uint32_t filo[4][3];   /* SMFILO: address, data, status per I/O cycle */
-    uint8_t  filo_n;       /* cycles held (most recent last) */
-    uint8_t  filo_phase;   /* next field to read: 0 address, 1 data, 2 status */
-    uint8_t  sfr;          /* SFR (705h) */
+    uint32_t io_wcycle;    /* the last I/O write cycle, in the SMFILO form */
+    uint32_t smfilo;       /* SMFILO (700h): io_wcycle at the last I/O trap */
 
     /* Suspend to RAM (block 2 FFh = 82h) and resume, see pc110_resume() */
     uint8_t suspended, resume_pending;
@@ -905,7 +903,6 @@ pcic_update_irq(pc110_t *dev, uint8_t sock)
 }
 
 static struct pc110_t *pc110_dev;
-static void            pc110_bus_cycle(uint16_t port);
 extern int  pc110_pmcu_io2(void);  /* m_at_pc110_mcu.c: PMCU P14 */
 extern void pc110_pmcu_int1(void); /* m_at_pc110_mcu.c: PMCU INT1 request */
 
@@ -1006,7 +1003,6 @@ pc110_smi_port_read(uint16_t port, void *priv)
 {
     pc110_t *dev = (pc110_t *) priv;
 
-    pc110_bus_cycle(port);
     return (port == dev->smi_port) ? 0x80 : 0x00;
 }
 
@@ -1029,18 +1025,27 @@ pc110_smout(pc110_t *dev)
     fdd_set_power(&drives[0], !(dev->block2[0xfe] & 0x08));
 }
 
-/* Bus time of an I/O cycle to the ports here (86Box charges nothing for a
-   port a device answers): an 8-bit AT bus cycle, ISA_CYCLES(8) as 86Box's
-   AT devices take (the NVRAM, the KBC). The ASICs (BOWMAN, PLUTO, the PCIC)
-   sit on the AT bus; the power-management registers (22h-25h) are the
-   82360SL's, which sits on the AT-like peripheral bus in the SL
-   architecture, and the chipset's other ports are taken the same way. With
-   SMRAM uncached (cpu_smm_uncached) this gives the 125 ms tick SMI 108 us
-   in SMITIME, the real board 120 us. */
+/* Bus time of every I/O access (from pc110_io_trace(); io.c then charges no
+   io_delay). Measured on the real board with IOTIME (a LOOP around one
+   instruction, 2026-12-08), beyond what the CPU takes for the IN itself:
+   - byte I/O to the AT-bus side - 61h, 64h, 21h, 80h, 15ECh, 3E0h, OUT 84h
+     and also byte 22h - all 1.77 us a loop against 0.25 us for a memory
+     read: ISA_CYCLES(12) (1.44 us) on top of the instruction here;
+   - 3DAh (the F65535, on the local bus): 0.57 us, ISA_CYCLES(2);
+   - word 22h (CPUPWRMODE, inside the 486SL): 0.48 us, ISA_CYCLES(1); the
+     IBU (700h-70Fh) is inside the CPU too and is taken the same way.
+   An 8-bit device takes a word as two cycles (the IDE data ports are 16-bit). */
 static void
-pc110_bus_cycle(UNUSED(uint16_t port))
+pc110_bus_time(int size, uint16_t port)
 {
-    cycles -= ISA_CYCLES(8);
+    if ((port >= 0x03b0) && (port <= 0x03df))
+        cycles -= ISA_CYCLES(2);
+    else if (((port == 0x0022) && (size >= 2)) || ((port & 0xfff0) == 0x0700))
+        cycles -= ISA_CYCLES(1);
+    else if ((size >= 2) && ((port == 0x01f0) || (port == 0x0170)))
+        cycles -= ISA_CYCLES(12) * (size >> 1);
+    else
+        cycles -= ISA_CYCLES(12) * size;
 }
 
 static void
@@ -1048,7 +1053,6 @@ pc110_smi_port_write(uint16_t port, uint8_t val, void *priv)
 {
     pc110_t *dev = (pc110_t *) priv;
 
-    pc110_bus_cycle(port);
     if (port != dev->smi_port)
         return;
     /* Software SMI (AX=5380h, BX=function): the BIOS SMI handler, installed
@@ -1082,7 +1086,6 @@ pc110_read(uint16_t port, void *priv)
     pc110_t *dev = (pc110_t *) priv;
     uint8_t  ret = 0xff;
 
-    pc110_bus_cycle(port);
     switch (port) {
         case 0x0022:
             /* bit 0 = CPUPWRMODE unlocked (read-only), bit 7 is the unlock
@@ -1382,6 +1385,7 @@ pc110_pm_access(pc110_t *dev, uint16_t port)
         if (pc110_smmlog)
             pc110_log("PC110: PM trap %02X on port %04X at %04X:%04X\n", trap, port, CS, cpu_state.pc);
         dev->block2[0xbb] |= trap;
+        dev->smfilo = dev->io_wcycle;
         pc110_pm_smi(dev, 0x10);
         /* the SMI comes from this I/O cycle: the CPU keeps where the I/O
            instruction is, for the I/O restart (SMRAM FF00h) */
@@ -1529,113 +1533,49 @@ pc110_pm_tick(void *priv)
 /* ---- 82360SL internal bus unit (IBU) I/O registers ----
    Reachable while the IBU is open: CPUPWRMODE (22h) bits 3-1 = 101b
    (Intel's open_ibu; the PC110's SMM does the same, 3800:16C4-16D0).
-   - SMFILO (700h/702h, SMFILOL/SMFILOH on the 486SL): a read-only stack of
-     the I/O cycles made before SMM, most recent first. Each cycle reads as
-     three 32-bit values: the address, the data, the status; a status with
-     bit 0 (valid) = 0 is the bottom (Intel's SL Architecture, ch. 6). The
-     PC110 reads 12 dwords (REP INSD to SMRAM 032Dh, 3800:16D3) on an I/O
-     trap SMI, so 4 cycles are kept here. The 486SL's field layout is not
-     documented in the book (the PC110 does not look at the contents):
-     address = the port with bits 1-0 clear, data = the bytes on their
-     lanes, status = bit 0 valid, bit 3 W/R# (1 = write), bits 7-4 the
-     byte enables BE3-BE0 (1 = byte used), after the 386SL's listing.
-   - SFR (705h): the special feature register, kept (bit 0 = SFCPUEN).
-   SMLIL (704h) is a 386SL register; the 486SL list has none and the port
-   stays open (FFh: bit 0 = 1, what POST and the SMM wait for). */
+   SMFILO (SMFILOL/SMFILOH on the 486SL): the PC110 reads 12 dwords from
+   700h on an I/O trap SMI (REP INSD to SMRAM 032Dh, 3800:16D3) and does not
+   look at them. Intel's book calls it a stack of the I/O cycles before SMM;
+   on the real board (FILODUMP/FILOTEST, 2026-12-08) it is one dword:
+   - every read gives the same value (nothing is taken off), and 700h-707h
+     read as the same 4 bytes twice (704h = 700h, 705h = 701h, ...);
+   - bits 31-16 = the port with bits 1-0 clear, bits 4-1 = BE3#-BE0#
+     (0 = byte used), bits 0 and 5 = 1, the rest 0: a trapped
+     OUT 3F2h,0Ch gave 03F00037h; no data is kept;
+   - it is the last I/O write cycle, taken when an I/O trap SMI comes: a
+     trapped write shows itself, a trapped IN AL,3F4h showed the timer
+     interrupt's EOI (OUT 20h: 0020003Dh) made before it, the BIOS's I/O
+     delay OUT 4Fh (004C002Fh) and the FDC's 3F5h (03F4003Bh) showed after
+     floppy reads and writes. Other SMIs (the 125 ms tick, the software
+     SMI on OUT 15EEh) and reads do not change it.
+   Bits 0 and 5 may be the cycle type (W/R#, D/C#); only writes were seen.
+   The memory-control unit (22h bits 3-1 = 001b) has a register at 704h
+   whose bit 0 the SMM (3800:07F5) and the resume POST (F000:33AB) wait
+   for; it reads FFh here. */
 static int
 pc110_ibu_open(pc110_t *dev)
 {
     return (dev->cfg22 & 0x0e) == 0x0a;
 }
 
-static void
-pc110_filo_push(pc110_t *dev, int wr, int size, uint16_t port, uint32_t val)
-{
-    uint8_t   lane = port & 3;
-    uint32_t *e;
-
-    if (dev->filo_n == 4) {
-        memmove(dev->filo[0], dev->filo[1], sizeof(dev->filo[0]) * 3);
-        dev->filo_n = 3;
-    }
-    e    = dev->filo[dev->filo_n++];
-    e[0] = port & ~3;
-    e[1] = val << (lane * 8);
-    e[2] = 0x01 | (wr ? 0x08 : 0x00) | ((((1 << size) - 1) << lane) << 4);
-    dev->filo_phase = 0;
-}
-
 static uint32_t
-pc110_filo_next(pc110_t *dev)
-{
-    uint32_t ret;
-
-    if (!dev->filo_n)
-        return 0x00000000; /* bottom: status valid = 0 */
-    ret = dev->filo[dev->filo_n - 1][dev->filo_phase];
-    if (++dev->filo_phase == 3) {
-        dev->filo_phase = 0;
-        dev->filo_n--;
-    }
-    return ret;
-}
-
-static uint32_t
-pc110_ibu_readl(uint16_t port, void *priv)
+pc110_ibu_readl(UNUSED(uint16_t port), void *priv)
 {
     pc110_t *dev = (pc110_t *) priv;
 
-    pc110_bus_cycle(port);
-    if (!pc110_ibu_open(dev) || (port != 0x700))
-        return 0xffffffff;
-    return pc110_filo_next(dev);
+    return pc110_ibu_open(dev) ? dev->smfilo : 0xffffffff;
 }
 
 static uint16_t
 pc110_ibu_readw(uint16_t port, void *priv)
 {
-    pc110_t *dev = (pc110_t *) priv;
-    uint32_t v;
-
-    pc110_bus_cycle(port);
-    if (!pc110_ibu_open(dev))
-        return 0xffff;
-    if (port == 0x700) {
-        if (!dev->filo_n)
-            return 0x0000;
-        return dev->filo[dev->filo_n - 1][dev->filo_phase] & 0xffff;
-    }
-    if (port == 0x702) {
-        v = pc110_filo_next(dev);
-        return v >> 16;
-    }
-    return 0xffff;
+    return pc110_ibu_readl(port, priv) >> ((port & 2) << 3);
 }
 
 static uint8_t
 pc110_ibu_read(uint16_t port, void *priv)
 {
-    pc110_t *dev = (pc110_t *) priv;
-
-    if (port == 0x705) {
-        pc110_bus_cycle(port);
-        return pc110_ibu_open(dev) ? dev->sfr : 0xff;
-    }
-    if (port & 1) {
-        pc110_bus_cycle(port);
-        return 0xff;
-    }
-    return pc110_ibu_readw(port, priv) & 0xff;
-}
-
-static void
-pc110_ibu_write(uint16_t port, uint8_t val, void *priv)
-{
-    pc110_t *dev = (pc110_t *) priv;
-
-    pc110_bus_cycle(port);
-    if (pc110_ibu_open(dev) && (port == 0x705))
-        dev->sfr = val;
+    return pc110_ibu_readl(port, priv) >> ((port & 3) << 3);
 }
 
 static void
@@ -1643,13 +1583,13 @@ pc110_io_trace(int wr, int size, uint16_t port, uint32_t val)
 {
     pc110_t *dev = pc110_dev;
 
+    pc110_bus_time(size, port);
     if (dev && !in_smm) {
-        /* not the IBU's own ports: the FILO can be read outside SMM */
-        if ((port & 0xfff0) != 0x0700)
-            pc110_filo_push(dev, wr, size, port, val);
-        pc110_pm_access(dev, port);
-        if (size == 2)
-            pc110_pm_access(dev, port + 1);
+        if (wr)
+            dev->io_wcycle = ((uint32_t) (port & ~3) << 16) | 0x21 |
+                             ((~(((1 << size) - 1) << (port & 3)) & 0x0f) << 1);
+        for (int i = 0; i < size; i++)
+            pc110_pm_access(dev, port + i);
     }
     /* block 2 2Eh reads back the last index written to the RTC port 70h
        (the SMI dispatcher saves it at 3800:5B43 and restores 70h from it
@@ -1734,7 +1674,6 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
 {
     pc110_t *dev = (pc110_t *) priv;
 
-    pc110_bus_cycle(port);
     if (in_smm && pc110_smmlog)
         pc110_log("SMM out %04X = %02X\n", port, val);
     if (pc110_asiclog && ((port == 0x15ea) || (port == 0x15eb) || (port == 0x35ea) || (port == 0x35eb) || (port == 0x98) || ((port >= 0x15e0) && (port <= 0x15e7)) || (port == 0x3e0) || (port == 0x3e1)))
@@ -2630,8 +2569,7 @@ pc110_init(UNUSED(const device_t *info))
     }
 
     io_sethandler(0x0022, 0x0004, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
-    io_sethandler(0x0700, 0x0004, pc110_ibu_read, pc110_ibu_readw, pc110_ibu_readl, NULL, NULL, NULL, dev);
-    io_sethandler(0x0705, 0x0001, pc110_ibu_read, NULL, NULL, pc110_ibu_write, NULL, NULL, dev);
+    io_sethandler(0x0700, 0x0008, pc110_ibu_read, pc110_ibu_readw, pc110_ibu_readl, NULL, NULL, NULL, dev);
     io_sethandler(0x0074, 0x0001, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
     io_sethandler(0x0076, 0x0001, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);
     io_sethandler(0x0094, 0x0001, pc110_read, NULL, NULL, pc110_write, NULL, NULL, dev);

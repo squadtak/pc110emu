@@ -423,6 +423,9 @@ io_debug_check_addr(uint16_t port)
 /* I/O trace hook: the PC110 machine's power-management monitor (device
    timers, I/O traps) and its I/O log. While it is set, every byte read
    takes inb_slow(), which calls it. */
+/* Called after every I/O access (size 1, 2 or 4). A machine that sets it
+   takes the bus time of the accesses itself: the time the device handlers
+   and io_delay took is given back first. */
 void (*io_trace_hook)(int wr, int size, uint16_t port, uint32_t val) = NULL;
 
 /* Not inlined, so that inb() saves no register on its short path. */
@@ -442,6 +445,7 @@ inb_slow(uint16_t port)
     cpu_pc98_io_wait(port, 1);
     io_port = port;
     io_cycle = 1;
+    const int cycles0 = cycles; /* see io_trace_hook */
     io_cycle_smi = 0;
     io_size = 1;
     io_write = 0;
@@ -502,7 +506,10 @@ inb_slow(uint16_t port)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) in b(%04X) = %02X\n", CS, cpu_state.pc, in_smm, found, qfound, port, ret);
-    if (io_trace_hook) io_trace_hook(0, 1, port, ret);
+    if (io_trace_hook) {
+        cycles = cycles0;
+        io_trace_hook(0, 1, port, ret);
+    }
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);
@@ -558,6 +565,7 @@ outb(uint16_t port, uint8_t val)
     cpu_pc98_io_wait(port, 1);
     io_port = port;
     io_cycle = 1;
+    const int cycles0 = cycles; /* see io_trace_hook */
     io_cycle_smi = 0;
     io_size = 1;
     io_write = 1;
@@ -605,7 +613,10 @@ outb(uint16_t port, uint8_t val)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) outb(%04X, %02X)\n", CS, cpu_state.pc, in_smm, found, qfound, port, val);
-    if (io_trace_hook) io_trace_hook(1, 1, port, val);
+    if (io_trace_hook) {
+        cycles = cycles0;
+        io_trace_hook(1, 1, port, val);
+    }
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);
@@ -626,6 +637,7 @@ inw(uint16_t port)
     cpu_pc98_io_wait(port, 2);
     io_port = port;
     io_cycle = 1;
+    const int cycles0 = cycles; /* see io_trace_hook */
     io_cycle_smi = 0;
     io_size = 2;
     io_write = 0;
@@ -703,7 +715,10 @@ inw(uint16_t port)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) in w(%04X) = %04X\n", CS, cpu_state.pc, in_smm, found, qfound, port, ret);
-    if (io_trace_hook) io_trace_hook(0, 2, port, ret);
+    if (io_trace_hook) {
+        cycles = cycles0;
+        io_trace_hook(0, 2, port, ret);
+    }
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);
@@ -724,6 +739,7 @@ outw(uint16_t port, uint16_t val)
     cpu_pc98_io_wait(port, 2);
     io_port = port;
     io_cycle = 1;
+    const int cycles0 = cycles; /* see io_trace_hook */
     io_cycle_smi = 0;
     io_size = 2;
     io_write = 1;
@@ -788,7 +804,10 @@ outw(uint16_t port, uint16_t val)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) outw(%04X, %04X)\n", CS, cpu_state.pc, in_smm, found, qfound, port, val);
-    if (io_trace_hook) io_trace_hook(1, 2, port, val);
+    if (io_trace_hook) {
+        cycles = cycles0;
+        io_trace_hook(1, 2, port, val);
+    }
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);
@@ -810,6 +829,7 @@ inl(uint16_t port)
     cpu_pc98_io_wait(port, 4);
     io_port = port;
     io_cycle = 1;
+    const int cycles0 = cycles; /* see io_trace_hook */
     io_cycle_smi = 0;
     io_size = 4;
     io_write = 0;
@@ -913,6 +933,10 @@ inl(uint16_t port)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) in l(%04X) = %08X\n", CS, cpu_state.pc, in_smm, found, qfound, port, ret);
+    if (io_trace_hook) {
+        cycles = cycles0;
+        io_trace_hook(0, 4, port, ret);
+    }
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);
@@ -933,6 +957,7 @@ outl(uint16_t port, uint32_t val)
     cpu_pc98_io_wait(port, 4);
     io_port = port;
     io_cycle = 1;
+    const int cycles0 = cycles; /* see io_trace_hook */
     io_cycle_smi = 0;
     io_size = 4;
     io_write = 1;
@@ -1014,6 +1039,10 @@ outl(uint16_t port, uint32_t val)
 
     io_cycle = 0;
     io_log("[%04X:%08X] (%i, %i, %04i) outl(%04X, %08X)\n", CS, cpu_state.pc, in_smm, found, qfound, port, val);
+    if (io_trace_hook) {
+        cycles = cycles0;
+        io_trace_hook(1, 4, port, val);
+    }
 
     if ((port & 0xfff8) == 0x0200)
         fdc37mx0x_watchdog_reset_ext(0);
