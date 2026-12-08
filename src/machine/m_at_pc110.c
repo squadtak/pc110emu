@@ -134,6 +134,7 @@ typedef struct pc110_t {
     uint16_t smi_port; /* software SMI port mapped from block 2 84h/85h, 0 = none */
     uint8_t ecb_index, eca_index;
     uint8_t cfg22, cfg23;
+    uint8_t pwr_unlock, pwr_step; /* CPUPWRMODE (22h) unlock, see pc110_write() */
     uint8_t scamp_gate, block2_gate, eced_gate, unlock_step;
     uint8_t planar_setup, planar_control;
     uint8_t font_bank, font_segment, font_enable;
@@ -1018,7 +1019,10 @@ static void pc110_pm_smi(pc110_t *dev, uint8_t src);
    real board after 7.5 s) and puts it back from the I/O trap on 3F2h, then
    restarts the trapped OUT (SMRAM FF00h = FFh, 3800:3610). Bit 5 is taken
    by the SMM as the PC Card power; with no cards emulated it has nothing to
-   switch yet. */
+   switch yet. At power on all six outputs are set (3Fh): the POST only
+   does FEh = (FEh AND F7h) OR 21h (F000:36AB), and the real board then
+   reads 37h, so bits 1, 2 and 4 stay as the chip resets them; bits 6-7
+   read 0. Bits 0, 3 and 5 are not seen before the POST writes them. */
 static void
 pc110_smout(pc110_t *dev)
 {
@@ -1081,7 +1085,10 @@ pc110_read(uint16_t port, void *priv)
     pc110_bus_cycle(port);
     switch (port) {
         case 0x0022:
-            ret = dev->cfg22;
+            /* bit 0 = CPUPWRMODE unlocked (read-only), bit 7 is the unlock
+               key and is not kept: the real board reads 0108h locked and
+               000Bh after the SMM's unlock and IBU open (FILODUMP) */
+            ret = (dev->cfg22 & 0x7e) | dev->pwr_unlock;
             break;
         case 0x0023:
             ret = dev->cfg23;
@@ -1736,9 +1743,22 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
                   CS, cpu_state.pc, in_smm ? 'S' : '-');
     switch (port) {
         case 0x0022:
+            /* CPUPWRMODE unlock as the SMM does it (3800:636A): 23h = 00h,
+               then 80h written twice to 22h (byte, then the word 0080h) */
+            if ((val & 0x80) && dev->pwr_step && !(dev->cfg23 & 0x01)) {
+                if (++dev->pwr_step == 3)
+                    dev->pwr_unlock = 1;
+            } else
+                dev->pwr_step = 0;
             dev->cfg22 = val;
             break;
         case 0x0023:
+            /* bit 0 (bit 8 of the word) = 1 locks CPUPWRMODE again
+               (3800:6387 writes it; the board then reads 0108h) */
+            if (val & 0x01)
+                dev->pwr_unlock = dev->pwr_step = 0;
+            else if (!dev->pwr_step)
+                dev->pwr_step = 1;
             /* Writing 22h/23h does not lock block 2: the SMM I/O-trap
                handler (3800:16B2) rewrites them and goes on writing block 2
                without unlocking again. The lock is block-2 FAh = 01h. */
@@ -1982,7 +2002,7 @@ pc110_regs_init(pc110_t *dev)
         { 0xe8, 0xf4 }, { 0xe9, 0x03 }, { 0xea, 0xa1 }, { 0xeb, 0x02 },
         { 0xf0, 0x80 }, { 0xf1, 0x00 }, { 0xf2, 0x00 }, { 0xf3, 0x00 },
         { 0xf4, 0x10 }, { 0xf5, 0x20 }, { 0xf6, 0x08 }, { 0xf7, 0x07 },
-        { 0xf8, 0x0e }, { 0xfb, 0x18 }, { 0xfc, 0xe0 }, { 0xfe, 0x00 },
+        { 0xf8, 0x0e }, { 0xfb, 0x18 }, { 0xfc, 0xe0 }, { 0xfe, 0x3f },
         { 0xff, 0x00 }
     };
     /* Chipset registers at power on. Read-only ones (and read-only bits) as
@@ -2063,6 +2083,7 @@ pc110_regs_init(pc110_t *dev)
     dev->ecb_index = dev->eca_index = 0;
     dev->cfg22 = 0x00;
     dev->cfg23 = 0x01;
+    dev->pwr_unlock = dev->pwr_step = 0;
     dev->scamp_gate = dev->block2_gate = dev->eced_gate = dev->unlock_step = 0;
     dev->planar_setup   = 0xff;
     dev->planar_control = 0x00;
