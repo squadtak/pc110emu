@@ -1637,7 +1637,9 @@ pc110_io_trace(int wr, int size, uint16_t port, uint32_t val)
     pc110_t *dev = pc110_dev;
 
     if (dev && !in_smm) {
-        pc110_filo_push(dev, wr, size, port, val);
+        /* not the IBU's own ports: the FILO can be read outside SMM */
+        if ((port & 0xfff0) != 0x0700)
+            pc110_filo_push(dev, wr, size, port, val);
         pc110_pm_access(dev, port);
         if (size == 2)
             pc110_pm_access(dev, port + 1);
