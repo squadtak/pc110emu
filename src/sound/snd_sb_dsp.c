@@ -345,6 +345,9 @@ static void
 sb_irq_update_pic(void *priv, const int set)
 {
     const sb_dsp_t *dsp = (sb_dsp_t *) priv;
+    /* IRQ 0: the board routes the chip's IRQ nowhere (IBM PC110, BOWMAN) */
+    if (dsp->sb_irqnum <= 0)
+        return;
     if (set)
         picint(1 << dsp->sb_irqnum);
     else

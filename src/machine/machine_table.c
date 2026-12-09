@@ -10977,7 +10977,7 @@ const machine_t machines[] = {
             .max_multi   = 0
         },
         .bus_flags = MACHINE_PS2,
-        .flags     = MACHINE_IDE | MACHINE_VIDEO | MACHINE_MOUSE,
+        .flags     = MACHINE_IDE | MACHINE_VIDEO | MACHINE_SOUND | MACHINE_MOUSE,
         /* RAM = 4 MB on board + the memory card (m_at_pc110.c picks the card
            from the size: 4096 none, 8192/12288/20480/28672/36864 = a
            4/8/16/24/32 MB card). The chipset decodes 32 MB at most. */
@@ -11002,7 +11002,7 @@ const machine_t machines[] = {
         .kbd_device               = NULL,
         .fdc_device               = NULL,
         .vid_device               = &f65535_onboard_device,
-        .snd_device               = NULL,
+        .snd_device               = &ess_488_device, /* ES488 + YM3812 (sheet 21) */
         .net_device               = NULL,
         .aliases                  = { "" }
     },

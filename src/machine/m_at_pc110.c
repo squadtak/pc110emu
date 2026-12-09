@@ -51,6 +51,8 @@
 #include <86box/hdc.h>
 #include <86box/hdd.h>
 #include <86box/hdc_ide.h>
+#include <86box/sound.h>
+#include <86box/snd_sb.h>
 #include <86box/keyboard.h>
 #include <86box/port_92.h>
 #include <86box/video.h>
@@ -1119,6 +1121,38 @@ pc110_smi_port_map(pc110_t *dev)
         io_sethandler(port, 0x0002, pc110_smi_port_read, NULL, NULL, pc110_smi_port_write, NULL, NULL, dev);
 }
 
+/* ---- audio: ES488 (U4) + YM3812 (U10), schematic sheets 21-22 ----------------
+   The ES488 decodes its own address (220h: the BIOS resets the DSP at 226h,
+   3800:4AA5) and selects the OPL (OPLCSB). Its IRQ and DRQ/DACK# go through
+   BOWMAN (ESS_IRQ pin 51, ESS_DRQ 82, ESS_DACK# 86), which puts them on the
+   ISA lines the SMM sets from virtual register 95h (3800:60EF): BOWMAN 20h
+   bit 7 = routed, bits 6-4 = the DMA channel (1 or 3); 21h bits 3-0 = the
+   IRQ number (3, 4, 10, 11, 12, 15, 5 or 7). PLUTO drives the chip's AEN
+   (ESS_AEN, pin 54): the SMM's device power (3800:4A4C) sets PLUTO 02h bit 3
+   after DSP command FDh to switch the audio off and clears it, then resets
+   the DSP, to switch it on; with AEN high the chip sees no I/O. ESS_RESET
+   and OPL_RESET come from the power good (sheet 21, U5C). */
+static void *
+pc110_ess(void)
+{
+    return device_get_priv(&ess_488_device);
+}
+
+static void
+pc110_audio_route(pc110_t *dev)
+{
+    sb_t *ess = (sb_t *) pc110_ess();
+
+    if (!ess)
+        return;
+    if (dev->eca[0x20] & 0x80) {
+        sb_dsp_setirq(&ess->dsp, dev->eca[0x21] & 0x0f);
+        sb_dsp_setdma8(&ess->dsp, (dev->eca[0x20] >> 4) & 0x07);
+    } else
+        sb_dsp_setirq(&ess->dsp, 0); /* not routed */
+    ess_x488_set_bus(ess, !(dev->ecb[0x02] & 0x08));
+}
+
 static uint8_t
 pc110_read(uint16_t port, void *priv)
 {
@@ -1941,6 +1975,8 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
             break;
         case 0x15eb:
             dev->eca[dev->eca_index] = val;
+            if ((dev->eca_index == 0x20) || (dev->eca_index == 0x21))
+                pc110_audio_route(dev);
             break;
         case 0x35ea:
             dev->ecb_index = val & 0x1f;
@@ -1953,6 +1989,8 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
                 f65535_set_stndby(val & 0x80);
                 f65535_set_panel_power(!(val & 0x10));
             }
+            if (dev->ecb_index == 0x02)
+                pc110_audio_route(dev);
             break;
         default:
             break;
@@ -2103,6 +2141,7 @@ pc110_reset(void *priv)
     pc110_shadow_update(dev);
     pc110_update_decode(dev);
     pc110_font_update(dev);
+    pc110_audio_route(dev);
 }
 
 /* KBC P27 (SCRLKLED#) falling edge, seen by BOWMAN: the KBC queued a byte
@@ -2135,6 +2174,7 @@ pc110_resume(pc110_t *dev)
        (R300), switched by bPWRGD1#: down while suspended (schematic sheets 2,
        23). The drives come back as from power-on. */
     ide_board_power_cycle(0);
+    ess_x488_hw_reset(pc110_ess()); /* ESS_RESET, OPL_RESET */
     softresetx86();
 }
 
@@ -2964,6 +3004,10 @@ machine_at_pc110_init(const machine_t *model)
 
     if (gfxcard[0] == VID_INTERNAL)
         device_add(machine_get_vid_device(machine));
+
+    /* ES488 + YM3812 (sheet 21); BOWMAN routes its IRQ/DMA, PLUTO its AEN */
+    if (sound_card_current[0] == SOUND_INTERNAL)
+        device_add(machine_get_snd_device(machine));
 
     device_add(&pc110_chipset_device);
 

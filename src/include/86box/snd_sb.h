@@ -275,6 +275,10 @@ typedef struct sb_t {
     /* The ES188x/ES186x secondary DAC's own source clock and period. */
     const int *dac2_clock;
     double     dac2_rate_latch;
+
+    /* ES488/ES1488: the chip's base address, and AEN held high by the board */
+    uint16_t x488_addr;
+    uint8_t  x488_off;
 } sb_t;
 
 typedef struct goldfinch_t {
@@ -296,6 +300,9 @@ extern void    sb_ct1745_mixer_reset(sb_t *sb);
 extern void    sb_ess_mixer_write(uint16_t addr, uint8_t val, void *priv);
 extern uint8_t sb_ess_mixer_read(uint16_t addr, void *priv);
 extern void    sb_ess_mixer_reset(sb_t *sb);
+
+extern void    ess_x488_set_bus(void *priv, int on);
+extern void    ess_x488_hw_reset(void *priv);
 
 extern void sb_get_buffer_sbpro(int32_t *buffer, uint16_t len, void *priv);
 extern void sb_put_buffer_sbpro(int16_t *buffer, int len, void *priv);

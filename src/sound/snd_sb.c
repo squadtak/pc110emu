@@ -6443,6 +6443,62 @@ sb_awe32_pnp_init(const device_t *info)
     return sb;
 }
 
+/* The ES488's own I/O decode: the OPL chip select (OPLCSB) and the ESS
+   ports; the DSP's ports are sb_dsp_setaddr()'s. */
+static void
+ess_x488_io(sb_t *ess, const int set)
+{
+    const uint16_t addr = ess->x488_addr;
+
+    io_handler(set, addr, 0x0002,
+               ess->opl.read, NULL, NULL, ess->opl.write, NULL, NULL, ess->opl.priv);
+    io_handler(set, addr + 8, 0x0002,
+               ess->opl.read, NULL, NULL, ess->opl.write, NULL, NULL, ess->opl.priv);
+    io_handler(set, addr + 8, 0x0002,
+               ess_fm_midi_read, NULL, NULL, ess_fm_midi_write, NULL, NULL, ess);
+    io_handler(set, 0x0388, 0x0002,
+               ess->opl.read, NULL, NULL, ess->opl.write, NULL, NULL, ess->opl.priv);
+    io_handler(set, 0x0388, 0x0002,
+               ess_fm_midi_read, NULL, NULL, ess_fm_midi_write, NULL, NULL, ess);
+    io_handler(set, addr + 2, 0x0003,
+               ess_base_read, NULL, NULL, ess_base_write, NULL, NULL, ess);
+    io_handler(set, addr + 6, 0x0001,
+               ess_base_read, NULL, NULL, ess_base_write, NULL, NULL, ess);
+    io_handler(set, addr + 0x0a, 0x0006,
+               ess_base_read, NULL, NULL, ess_base_write, NULL, NULL, ess);
+}
+
+/* A board that drives the chip's AEN (the IBM PC110's PLUTO, ESS_AEN):
+   with AEN held high the ES488 and the OPL behind it see no I/O cycle. */
+void
+ess_x488_set_bus(void *priv, int on)
+{
+    sb_t *ess = (sb_t *) priv;
+
+    on = !!on;
+    if (!ess || (ess->x488_off == !on))
+        return;
+    ess->x488_off = !on;
+    sb_dsp_setaddr(&ess->dsp, on ? ess->x488_addr : 0);
+    ess_x488_io(ess, on);
+}
+
+/* The chip's RESET pin (and the OPL's IC#, from the same board reset): the
+   DSP as after reset, the OPL's registers cleared. */
+void
+ess_x488_hw_reset(void *priv)
+{
+    sb_t *ess = (sb_t *) priv;
+
+    if (!ess)
+        return;
+    sb_doreset(&ess->dsp);
+    for (int r = 0x01; r <= 0xf5; r++) {
+        ess->opl.write(0x388, r, ess->opl.priv);
+        ess->opl.write(0x389, 0x00, ess->opl.priv);
+    }
+}
+
 static void *
 ess_x488_init(UNUSED(const device_t *info))
 {
@@ -6463,38 +6519,8 @@ ess_x488_init(UNUSED(const device_t *info))
         ess_mixer_reset(ess);
 
     /* DSP I/O handler is activated in sb_dsp_setaddr */
-    io_sethandler(addr, 0x0002,
-                  ess->opl.read, NULL, NULL,
-                  ess->opl.write, NULL, NULL,
-                  ess->opl.priv);
-    io_sethandler(addr + 8, 0x0002,
-                  ess->opl.read, NULL, NULL,
-                  ess->opl.write, NULL, NULL,
-                  ess->opl.priv);
-    io_sethandler(addr + 8, 0x0002,
-                  ess_fm_midi_read, NULL, NULL,
-                  ess_fm_midi_write, NULL, NULL,
-                  ess);
-    io_sethandler(0x0388, 0x0002,
-                  ess->opl.read, NULL, NULL,
-                  ess->opl.write, NULL, NULL,
-                  ess->opl.priv);
-    io_sethandler(0x0388, 0x0002,
-                  ess_fm_midi_read, NULL, NULL,
-                  ess_fm_midi_write, NULL, NULL,
-                  ess);
-    io_sethandler(addr + 2, 0x0003,
-                  ess_base_read, NULL, NULL,
-                  ess_base_write, NULL, NULL,
-                  ess);
-    io_sethandler(addr + 6, 0x0001,
-                  ess_base_read, NULL, NULL,
-                  ess_base_write, NULL, NULL,
-                  ess);
-    io_sethandler(addr + 0x0a, 0x0006,
-                  ess_base_read, NULL, NULL,
-                  ess_base_write, NULL, NULL,
-                  ess);
+    ess->x488_addr = addr;
+    ess_x488_io(ess, 1);
     if (ess->dsp.sb_subtype == SB_SUBTYPE_ESS_ES1488) {
         ess->mixer_enabled = 1;
         ess->mixer_ess.regs[0x40] = 0x0a;
