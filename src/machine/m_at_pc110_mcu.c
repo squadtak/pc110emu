@@ -153,7 +153,12 @@ mcu_log(const char *fmt, ...)
    Column c: 0-7 = P00-P07, 8-15 = P10-P17. Row r = P3 bit r.
    Layout supplied for the PC110 internal (Japanese) keyboard, checked
    against the KBC firmware's own make-code table (kbc.bin E1A4h, index
-   column * 8 + row). */
+   column * 8 + row).
+   Fn is key 5Fh (column 11, row 7; no make code, the firmware handles it
+   at C5FEh), a key a PC keyboard lacks: the right Alt and the Windows /
+   menu keys press it. The machine's own right Alt (column 13, row 7, make
+   code 38h like the left one) is then left without a host key; the left
+   Alt does the same. */
 typedef struct {
     uint16_t scan; /* 86Box scan code (set 1, 0x100 = E0 prefix) */
     uint8_t  col, row;
@@ -178,7 +183,7 @@ static const key_pos_t key_map[] = {
     /* row P37 */
     { 0x073, C0(5), 7 }, { 0x035, C0(7), 7 }, { 0x135, C0(7), 7 }, { 0x150, C1(2), 7 },
     { 0x039, C1(0), 7 }, { 0x070, C0(6), 7 }, { 0x031, C0(4), 7 }, { 0x030, C0(3), 7 },
-    { 0x14b, C1(4), 7 }, { 0x15c, C1(3), 7 }, { 0x15d, C1(3), 7 }, { 0x138, C1(5), 7 },
+    { 0x14b, C1(4), 7 }, { 0x15c, C1(3), 7 }, { 0x15d, C1(3), 7 }, { 0x138, C1(3), 7 },
     { 0x07b, C0(0), 7 },
     /* row P35 */
     { 0x040, C0(5), 5 }, { 0x028, C0(7), 5 }, { 0x037, C1(4), 2 }, { 0x03f, C1(0), 5 },
