@@ -279,6 +279,7 @@ typedef struct sb_t {
     /* ES488/ES1488: the chip's base address, and AEN held high by the board */
     uint16_t x488_addr;
     uint8_t  x488_off;
+    double   x488_gain; /* the board's analog volume after the chip (1.0 = none) */
 } sb_t;
 
 typedef struct goldfinch_t {
@@ -303,6 +304,7 @@ extern void    sb_ess_mixer_reset(sb_t *sb);
 
 extern void    ess_x488_set_bus(void *priv, int on);
 extern void    ess_x488_hw_reset(void *priv);
+extern void    ess_x488_set_gain(void *priv, double gain);
 
 extern void sb_get_buffer_sbpro(int32_t *buffer, uint16_t len, void *priv);
 extern void sb_put_buffer_sbpro(int16_t *buffer, int len, void *priv);

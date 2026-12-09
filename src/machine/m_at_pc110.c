@@ -181,6 +181,12 @@ typedef struct pc110_t {
     uint8_t in_lid_open; /* PLUTO 08h bit 0 = 1 while the lid is open */
     uint8_t in_crt;      /* a CRT on the dock's VGA connector */
     pc_timer_t ui_timer; /* the panel window's requests (pc110_ui_poll) */
+
+    /* DS1669 volume (sheet 22): wiper position 0-63, pulses left to send */
+    uint8_t    vol_pos;
+    uint8_t    vol_left;
+    double     vol_gain;
+    pc_timer_t vol_timer;
     pc_timer_t pm_timer;
 
     /* SMRAM: its own 64 KiB at 30000-3FFFF (SMBASE 30000h, entry 38000h),
@@ -1153,6 +1159,65 @@ pc110_audio_route(pc110_t *dev)
     ess_x488_set_bus(ess, !(dev->ecb[0x02] & 0x08));
 }
 
+/* The volume: BOWMAN's VOLUP/VOLDN (pins 91/92) pulse the DS1669S-50 (U48)
+   UC/DC inputs. The pot sits between the mixer (U47B: ES488, OPL, modem,
+   PC speaker) and the headphone and speaker amplifiers, RH = the mix, RL =
+   ground, RW = out: the output is position/63 of the mix. BOWMAN 22h: write
+   bit 7 = up (VOLUP) / down, bits 5-0 = the number of pulses; read = the last
+   value written, bit 6 = 1 while pulsing. The SMM (3800:2041) waits for bit 6
+   to clear (up to about 145 ms, 3800:208B); to set a level it first sends 63
+   down pulses (3800:1FC2), then up to the position of the level 0-7 (CMOS 73h
+   high nibble; 0, 2, 6, 12, 22, 29, 34, 39, table 3800:2083). Real board
+   (REGDUMP): 22h = 96h, up 22 = level 4. The pulse rate is not measured: a
+   step every 2 ms lets 63 steps finish inside the SMM's wait. */
+#define PC110_VOL_STEP_US 2000.0
+
+static void
+pc110_vol_apply(pc110_t *dev)
+{
+    dev->vol_gain = dev->vol_pos / 63.0;
+    ess_x488_set_gain(pc110_ess(), dev->vol_gain);
+}
+
+static void
+pc110_vol_step(void *priv)
+{
+    pc110_t *dev = (pc110_t *) priv;
+
+    if (!dev->vol_left)
+        return;
+    if (dev->eca[0x22] & 0x80) {
+        if (dev->vol_pos < 63)
+            dev->vol_pos++;
+    } else if (dev->vol_pos > 0)
+        dev->vol_pos--;
+    pc110_vol_apply(dev);
+    if (--dev->vol_left)
+        timer_on_auto(&dev->vol_timer, PC110_VOL_STEP_US);
+    else
+        pc110_log("PC110: volume at %i/63\n", dev->vol_pos);
+}
+
+static void
+pc110_vol_write(pc110_t *dev, uint8_t val)
+{
+    dev->eca[0x22] = val & ~0x40;
+    dev->vol_left  = val & 0x3f;
+    if (dev->vol_left)
+        timer_on_auto(&dev->vol_timer, PC110_VOL_STEP_US);
+    else
+        timer_disable(&dev->vol_timer);
+}
+
+/* the PC speaker goes through the same mixer and pot */
+static void
+pc110_vol_filter_spk(UNUSED(int channel), double *buffer, void *priv)
+{
+    const pc110_t *dev = (const pc110_t *) priv;
+
+    *buffer *= dev->vol_gain;
+}
+
 static uint8_t
 pc110_read(uint16_t port, void *priv)
 {
@@ -1256,6 +1321,8 @@ pc110_read(uint16_t port, void *priv)
                docked with its drive, FFh undocked); INT 19h skips the floppy
                when it reads 1. Here: 0 when drive A: is configured. */
             ret = dev->eca[dev->eca_index];
+            if ((dev->eca_index == 0x22) && dev->vol_left)
+                ret |= 0x40;
             if ((dev->eca_index == 1) && dev->in_ext_fdd)
                 ret &= ~0x02;
             /* 01h bit 0: activity latch, 0 after a request on one of the
@@ -1974,6 +2041,10 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
             dev->eca_index = val & 0x3f;
             break;
         case 0x15eb:
+            if (dev->eca_index == 0x22) {
+                pc110_vol_write(dev, val);
+                break;
+            }
             dev->eca[dev->eca_index] = val;
             if ((dev->eca_index == 0x20) || (dev->eca_index == 0x21))
                 pc110_audio_route(dev);
@@ -2624,6 +2695,11 @@ pc110_init(UNUSED(const device_t *info))
     timer_add(&dev->stat_timer, pc110_stat_tick, dev, 0);
     timer_add(&dev->lid_timer, pc110_lid_smi, dev, 0);
     timer_add(&dev->apwr_warn, pc110_apwr_warn, dev, 0);
+    timer_add(&dev->vol_timer, pc110_vol_step, dev, 0);
+    /* DS1669: non-volatile; start where the BIOS default level 4 puts it */
+    dev->vol_pos = 22;
+    pc110_vol_apply(dev);
+    sound_set_pc_speaker_filter(pc110_vol_filter_spk, dev);
     pc110_stat_start(dev); /* B6h bit 1 is set from power-on */
     timer_on_auto(&dev->pm_timer, PC110_PM_TICK_US);
     if (lf && !pc110_logf)
@@ -2707,6 +2783,7 @@ pc110_close(void *priv)
     pic_raise_hook = NULL;
     cpu_smm_uncached = 0;
     cpu_clk_div      = 1;
+    sound_set_pc_speaker_filter(NULL, NULL);
     machine_control_hook = NULL;
     f65535_ldev_hook = NULL;
     timer_disable(&dev->pm_timer);

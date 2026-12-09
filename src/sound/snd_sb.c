@@ -1524,8 +1524,8 @@ sb_get_buffer_ess488(int32_t *buffer, uint16_t len, void *priv)
         if (ess->dsp.sb_speaker)
             out_l = out_r += (low_fir_sb16(1, (double) ess->dsp.buffer[c]) * ess->dsp.es488_voice) / 3.0;
 
-        buffer[c] += (int32_t) out_l;
-        buffer[c + 1] += (int32_t) out_r;
+        buffer[c] += (int32_t) (out_l * ess->x488_gain);
+        buffer[c + 1] += (int32_t) (out_r * ess->x488_gain);
     }
 
     ess->dsp.pos = 0;
@@ -1543,7 +1543,7 @@ sb_get_music_buffer_ess488(int32_t *buffer, uint16_t len, void *priv)
         double out_l = 0.0;
         double out_r = 0.0;
 
-        const double out_mono = ((double) opl_buf[c]) * 0.7171630859375;
+        const double out_mono = ((double) opl_buf[c]) * 0.7171630859375 * ess->x488_gain;
 
         out_l += out_mono;
         out_r += out_mono;
@@ -6483,6 +6483,17 @@ ess_x488_set_bus(void *priv, int on)
     ess_x488_io(ess, on);
 }
 
+/* A board's analog volume after the chip's output and the OPL's DAC (the
+   IBM PC110's DS1669 digital potentiometer) */
+void
+ess_x488_set_gain(void *priv, double gain)
+{
+    sb_t *ess = (sb_t *) priv;
+
+    if (ess)
+        ess->x488_gain = gain;
+}
+
 /* The chip's RESET pin (and the OPL's IC#, from the same board reset): the
    DSP as after reset, the OPL's registers cleared. */
 void
@@ -6520,6 +6531,7 @@ ess_x488_init(UNUSED(const device_t *info))
 
     /* DSP I/O handler is activated in sb_dsp_setaddr */
     ess->x488_addr = addr;
+    ess->x488_gain = 1.0;
     ess_x488_io(ess, 1);
     if (ess->dsp.sb_subtype == SB_SUBTYPE_ESS_ES1488) {
         ess->mixer_enabled = 1;
