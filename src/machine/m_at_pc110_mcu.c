@@ -125,6 +125,8 @@ typedef struct pc110_pd_t {
     int      qh, qt;
     uint8_t  last, expect;
     uint8_t  enabled, remote, rate, res, scale;
+    uint8_t  pwr;    /* +5V_PH on (KBC P52 = POINTHEAD_PWREN low) */
+    double   bat_us; /* power-on self test still running, us */
     /* the panel window's stick: motion not yet sent, in counts */
     double   tp_x, tp_y;
     uint64_t tp_tsc; /* when tp_x/tp_y were last advanced */
@@ -464,6 +466,9 @@ enum { PD_IDLE, PD_TX, PD_RX, PD_ACK };
 #define PD_HALF_US  40.0 /* half a clock period (~12.5 kHz) */
 #define PD_SETUP_US 10.0
 #define PD_START_US 60.0 /* bus free time before the device starts sending */
+/* Power-on self test before AA 00: the uPD17137's firmware is not dumped, so
+   the PS/2 figure is taken (BAT done 300-500 ms after power-on). Assumed. */
+#define PD_BAT_US   500000.0
 
 static void
 pd_queue(pc110_pd_t *pd, uint8_t v)
@@ -628,6 +633,39 @@ pd_step(pc110_kbc_t *dev, double dt)
     uint8_t     host = port_out_level(&dev->kbc, 4);
     int         hclk = (host >> 1) & 1;
     int         hdat = host & 1;
+
+    /* The pointing head's power (schematic sheets 16-18): KBC P52 =
+       POINTHEAD_PWREN -> level translator U7 -> Q8 (PNP), 0 = +5V_PH on.
+       The firmware keeps it 0 while running and 1 in suspend (P5 = F3h /
+       FFh). Unpowered, the device forgets everything, and its lines go low:
+       their pull-ups (R203, R198) are on +5V_PH too. Powered again, it runs
+       its self test and sends AA 00, as any PS/2 device does. */
+    if (port_out_level(&dev->kbc, 5) & 0x04) {
+        if (pd->pwr)
+            mcu_log("PD power off\n");
+        pd->pwr     = 0;
+        pd->state   = PD_IDLE;
+        pd->qh      = pd->qt;
+        pd->expect  = 0;
+        pd->idle_us = 0;
+        pd_defaults(pd);
+        pd->clk = pd->dat = 0;
+        return;
+    }
+    if (!pd->pwr) {
+        mcu_log("PD power on\n");
+        pd->pwr    = 1;
+        pd->bat_us = PD_BAT_US;
+    }
+    if (pd->bat_us > 0.0) {
+        /* self test: lines released, nothing heard or sent */
+        pd->clk = pd->dat = 1;
+        pd->bat_us -= dt;
+        if (pd->bat_us > 0.0)
+            return;
+        pd_queue(pd, 0xaa);
+        pd_queue(pd, 0x00);
+    }
 
     switch (pd->state) {
         case PD_IDLE:
