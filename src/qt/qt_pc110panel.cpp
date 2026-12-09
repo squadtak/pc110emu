@@ -469,6 +469,15 @@ PC110Panel::PC110Panel(QWidget *parent)
     connect(lid_, &QPushButton::clicked, this, []() { pc110_ui_request("lid", (pc110_ui_get("lid") > 0) ? "0" : "1"); });
     sl->addWidget(lid_);
     sl->addWidget(addSwitch(tr("AC adapter"), "ac"));
+    auto *bat = addSwitch(tr("Battery pack"), "battery");
+    bat->setToolTip(tr("Take the battery out or put it back (in suspend: a battery swap on the resume battery)."));
+    sl->addWidget(bat);
+    battery_ = new QLabel;
+    sl->addWidget(battery_);
+    rbat_ = new QLabel;
+    rbat_->setToolTip(tr("The resume battery holds a suspended machine for a few minutes while neither AC nor the battery is there. "
+                         "It charges while the machine runs. (Hold time not measured: taken as 5 minutes.)"));
+    sl->addWidget(rbat_);
     sl->addWidget(addSwitch(tr("Docked"), "dock"));
     sl->addWidget(addSwitch(tr("Dock: floppy drive"), "fdd"));
     sl->addWidget(addSwitch(tr("Dock: CRT monitor"), "crt"));
@@ -538,6 +547,17 @@ PC110Panel::refresh()
         const int lid = pc110_ui_get("lid");
 
         lid_->setText((lid == 0) ? tr("Lid open") : tr("Lid close"));
+    }
+    {
+        const int in   = pc110_ui_get("battery");
+        const int full = pc110_ui_get("rbat_full");
+        const int left = pc110_ui_get("rbat");
+
+        battery_->setText((in > 0) ? tr("Battery charge: %1 %").arg(pc110_ui_get("charge")) : tr("Battery charge: (no battery)"));
+        rbat_->setText(tr("Resume battery: %1:%2 left (%3 %)")
+                           .arg(left / 60)
+                           .arg(left % 60, 2, 10, QChar('0'))
+                           .arg((full > 0) ? (left * 100 + full / 2) / full : 0));
     }
     const int docked = pc110_ui_get("dock");
     for (const auto &s : switches_) {

@@ -38,6 +38,8 @@ private:
     QPushButton *power_;
     QPushButton *lid_;
     QLabel      *powerState_;
+    QLabel      *battery_;
+    QLabel      *rbat_;
     QTimer      *timer_;
 
     struct Switch {

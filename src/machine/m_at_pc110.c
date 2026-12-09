@@ -2578,6 +2578,20 @@ pc110_ui_get(const char *name)
 {
     if (!strcmp(name, "power"))
         return pc110_power_state;
+    /* the battery pack (1 = in), its charge (%), the resume battery's hold
+       left (seconds): plain values, read as they are */
+    if (!strcmp(name, "battery"))
+        return pc110_ui_get_battery(NULL);
+    if (!strcmp(name, "charge")) {
+        int level;
+
+        pc110_ui_get_battery(&level);
+        return level;
+    }
+    if (!strcmp(name, "rbat"))
+        return (int) (pc110_rbat + 0.5);
+    if (!strcmp(name, "rbat_full"))
+        return (int) (PC110_RBAT_HOLD + 0.5);
     if (!pc110_world_valid)
         return -1;
     if (!strcmp(name, "lid"))
