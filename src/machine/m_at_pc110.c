@@ -22,7 +22,9 @@
  *              (the video BIOS stored in the flash at E0000h);
  *            - Easy-Setup window: E0000-FFFFF show the flash's lower
  *              128 KiB while EC/ED 11h/12h are 0 and planar 98h bit 2 is set.
- *          The 4 GiB alias of the flash stays the pristine ROM.
+ *          The flash keeps what is programmed into it: the array is saved
+ *          in the NVR folder (<machine>_flash.bin) and comes back at the
+ *          next start while the BIOS file it grew from is the same.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -115,6 +117,7 @@ typedef struct pc110_t {
     uint8_t    *upper;       /* the flash array */
     uint8_t     flash_state; /* PC110_FLASH_* */
     uint8_t     flash_sr;    /* status register */
+    uint8_t     flash_dirty; /* programmed or erased: saved on close */
     pc110_seg_t seg[4];      /* slot-bus view of C0000-FFFFF */
     mem_mapping_t flash_high; /* the ROM aliased at the top of the 4 GiB space */
 
@@ -599,6 +602,7 @@ pc110_eced_write(pc110_t *dev, uint8_t i, uint8_t val)
 #define PC110_FLASH_ERASE 4
 
 static void pc110_update_decode(pc110_t *dev);
+static void pc110_flash_save(const uint8_t *array);
 
 /* flash address for a CPU address on the slot bus (E0000-FFFFF window, or
    its top-of-memory alias): A16-A0 from the bus, A17 = NOT port 98h bit 2 */
@@ -639,9 +643,10 @@ pc110_flash_write(pc110_t *dev, uint32_t fa, uint8_t val)
 
     switch (dev->flash_state) {
         case PC110_FLASH_PROG:
-            if (vpp)
+            if (vpp) {
                 dev->upper[fa] &= val;
-            else
+                dev->flash_dirty = 1;
+            } else
                 dev->flash_sr |= 0x18; /* program error, VPP low */
             dev->flash_state = PC110_FLASH_SR;
             break;
@@ -652,8 +657,10 @@ pc110_flash_write(pc110_t *dev, uint32_t fa, uint8_t val)
                 dev->flash_sr |= 0x28; /* erase error, VPP low */
             else
                 for (int b = 0; b < 5; b++)
-                    if ((fa >= blocks[b][0]) && (fa < (blocks[b][0] + blocks[b][1])))
+                    if ((fa >= blocks[b][0]) && (fa < (blocks[b][0] + blocks[b][1]))) {
                         memset(&dev->upper[blocks[b][0]], 0xff, blocks[b][1]);
+                        dev->flash_dirty = 1;
+                    }
             dev->flash_state = PC110_FLASH_SR;
             break;
         default:
@@ -2639,6 +2646,8 @@ pc110_close(void *priv)
     timer_disable(&dev->lid_timer);
     timer_disable(&dev->apwr_warn);
     smram_del(dev->smram);
+    if (dev->flash_dirty)
+        pc110_flash_save(dev->upper);
     free(dev->font);
     free(dev->upper);
     pc110_dev = NULL;
@@ -2798,6 +2807,86 @@ pc110_cmos_defaults(nvr_t *nvr)
     nvr->is_new = 0;
 }
 
+/* ---- the flash's contents across runs ---------------------------------------
+   The flash chip keeps what XPATCH.EXE or a flasher programs into it. The
+   array goes to the NVR folder as <machine>_flash.bin (a plain 256 KiB
+   image, as the chip holds it) with <machine>_flash.src next to it: the
+   fingerprint of the BIOS file it grew from. A saved array is used only
+   while that BIOS file is the same; choosing another BIOS file starts from
+   that file again. */
+static uint32_t pc110_rom_fp; /* fingerprint of the BIOS file as loaded */
+
+static uint32_t
+pc110_fingerprint(const uint8_t *p, uint32_t n)
+{
+    uint32_t h = 0x811c9dc5; /* FNV-1a */
+
+    for (uint32_t i = 0; i < n; i++)
+        h = (h ^ p[i]) * 0x01000193;
+    return h;
+}
+
+static void
+pc110_flash_name(char *buf, size_t n, const char *ext)
+{
+    snprintf(buf, n, "%s_flash.%s", machine_get_internal_name(), ext);
+}
+
+/* after the BIOS file is in rom[]: replace it with the saved array */
+static void
+pc110_flash_load(void)
+{
+    char     fn[256];
+    FILE    *f;
+    unsigned fp = 0;
+    uint8_t *buf;
+
+    pc110_rom_fp = pc110_fingerprint(rom, PC110_FLASH_SIZE);
+
+    pc110_flash_name(fn, sizeof(fn), "src");
+    if (!(f = nvr_fopen(fn, "r")))
+        return;
+    if (fscanf(f, "%x", &fp) != 1)
+        fp = ~pc110_rom_fp;
+    fclose(f);
+    if (fp != pc110_rom_fp) {
+        pc110_log("PC110: saved flash is from another BIOS file, not used\n");
+        return;
+    }
+
+    pc110_flash_name(fn, sizeof(fn), "bin");
+    if (!(f = nvr_fopen(fn, "rb")))
+        return;
+    buf = (uint8_t *) malloc(PC110_FLASH_SIZE);
+    if (fread(buf, 1, PC110_FLASH_SIZE, f) == PC110_FLASH_SIZE) {
+        memcpy(rom, buf, PC110_FLASH_SIZE);
+        pc110_log("PC110: flash contents from %s\n", fn);
+    }
+    free(buf);
+    fclose(f);
+}
+
+static void
+pc110_flash_save(const uint8_t *array)
+{
+    char  fn[256];
+    FILE *f;
+
+    pc110_flash_name(fn, sizeof(fn), "bin");
+    if (!(f = nvr_fopen(fn, "wb"))) {
+        warning("Unable to open %s for writing, please make sure your NVR folder is writable\n", fn);
+        return;
+    }
+    fwrite(array, 1, PC110_FLASH_SIZE, f);
+    fclose(f);
+
+    pc110_flash_name(fn, sizeof(fn), "src");
+    if ((f = nvr_fopen(fn, "w"))) {
+        fprintf(f, "%08X\n", pc110_rom_fp);
+        fclose(f);
+    }
+}
+
 /* ---- machine --------------------------------------------------------------- */
 
 int
@@ -2810,6 +2899,9 @@ machine_at_pc110_init(const machine_t *model)
 
     if (bios_only || !ret)
         return ret;
+
+    /* the flash as it was left (before POST and the CMOS defaults read it) */
+    pc110_flash_load();
 
     machine_at_common_init(model);
 
