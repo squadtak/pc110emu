@@ -55,6 +55,8 @@ extern const device_t pc87310_device;
 
 #define FDC37C6XX_370        0x00400
 #define CT721                0x00800
+/* FDC37C665IR: the board wires the DRV2/nADRx/PINTR2 pin to this IRQ */
+#define FDC37C6XX_PINTR2(irq) ((irq) << 16)
 
 extern const device_t fdc37c6xx_device;
 

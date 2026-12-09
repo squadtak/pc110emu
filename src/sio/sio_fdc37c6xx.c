@@ -37,6 +37,7 @@ typedef struct fdc37c6xx_t {
     uint8_t   chip_id;
     uint8_t   tries;
     uint8_t   has_ide;
+    uint8_t   pintr2_irq; /* IRQ the board wires PINTR2 to, 0 = not wired */
     uint8_t   regs[16];
     int       cur_reg;
     int       com3_addr;
@@ -139,6 +140,13 @@ lpt_handler(fdc37c6xx_t *dev)
             local_enable = 0;
             break;
     }
+
+    /* FDC37C665IR CR3 bits 7 and 2 (data sheet, Table 52): 0x = pin 94 is
+       the DRV2 input and the interrupt leaves on PINTR (pin 39); 10 = pin 94
+       is the nADRx output, PINTR as before; 11 = the interrupt leaves on
+       PINTR2 (pin 94) and PINTR is high-Z. */
+    if (dev->pintr2_irq && (dev->chip_id == 0x65) && ((dev->regs[3] & 0x84) == 0x84))
+        lpt_irq = dev->pintr2_irq;
 
     if (lpt_irq > 15)
         lpt_irq = 0xff;
@@ -249,6 +257,8 @@ fdc37c6xx_write(uint16_t port, uint8_t val, void *priv)
                 case 0x03:
                     if (!dev->is_ct721 && (valxor & 0x02))
                         fdc_update_enh_mode(dev->fdc, !!(dev->regs[0x03] & 0x02));
+                    if (dev->pintr2_irq && (valxor & 0x84))
+                        lpt_handler(dev);
                     break;
                 case 0x04:
                     if (dev->is_ct721) {
@@ -384,6 +394,7 @@ fdc37c6xx_init(const device_t *info)
 
     dev->chip_id = info->local & 0xff;
     dev->has_ide = (info->local >> 8) & 0xff;
+    dev->pintr2_irq = (info->local >> 16) & 0x0f;
 
     dev->is_ct721 = info->local & 0x800;
 

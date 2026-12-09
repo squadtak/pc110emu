@@ -3192,7 +3192,11 @@ machine_at_pc110_init(const machine_t *model)
        (schematic sheet 20), so the IDE ports follow its CR0 bit 0: POST
        (F000:3DF1) turns it off when no drive answers at 1F1h. */
     device_add(&ide_isa_device);
-    device_add_params(&fdc37c6xx_device, (void *) (FDC37C665 | FDC37C6XX_IDE_PRI));
+    /* Its DRV2/nADRx/PINTR2 pin goes to IRQ5 (sheet 20): with CR3 bits 7
+       and 2 set the parallel port's interrupt is IRQ5. The SMM sets bit 7
+       when the parallel setting (virtual register A2h bits 6-4) is 6
+       (3800:60CD); otherwise CR3 = 64h and the interrupt is IRQ7. */
+    device_add_params(&fdc37c6xx_device, (void *) (FDC37C665 | FDC37C6XX_IDE_PRI | FDC37C6XX_PINTR2(5)));
     /* Internal modem on UART 1 (a minimal Hayes AT responder) */
     device_add(&pc110_modem_device);
 
