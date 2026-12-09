@@ -2608,6 +2608,42 @@ pc110_power_good(void)
     return pc110_dev ? !(pc110_dev->suspended || pc110_dev->powered_off) : 1;
 }
 
+/* The power MCU's timed start (PS2 "ON at": the BIOS sends it the W
+   command, "W" + 3 base-36 digits of days ("zzz" = every day) + hhmm). At
+   the time its once-a-second tick (DA11h) pulses
+   - P55 (P-MCU_11) low-high-low while off: U32A (sheet 4, D = +5V_STBY)
+     latches it as PWRON_REQUEST, which clocks the power switch latch U54A
+     as a press of SW1 does, so the machine starts;
+   - P57 (P-MCU_9) high-low-high while running or suspended: to BOWMAN
+     (pin 103). Taken as a wake-up like the lid's; while running it does
+     nothing here (what BOWMAN does with it then is not known). */
+void
+pc110_pmcu_pwron_req(void)
+{
+    pc110_t *dev = pc110_dev;
+
+    if (!dev || !dev->powered_off)
+        return;
+    pc110_log("PC110: power on (power MCU, timed start)\n");
+    dev->powered_off = 0;
+    pc_reset_hard();
+    pc110_world_save(dev);
+}
+
+void
+pc110_pmcu_resume_req(void)
+{
+    pc110_t *dev = pc110_dev;
+
+    if (!dev)
+        return;
+    pc110_log("PC110: power MCU wake-up pulse (P57)%s\n", dev->suspended ? ", resume" : "");
+    if (dev->suspended) {
+        pc110_resume(dev);
+        pc110_world_save(dev);
+    }
+}
+
 /* +5V_SW, the switched 5 V (to the power MCU's P51 through R39): up while
    running or suspended, down when switched off. */
 int

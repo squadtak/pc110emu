@@ -48,6 +48,8 @@ extern void pc110_kbc_event(void); /* m_at_pc110.c: KBC P27 -> BOWMAN -> SMI */
 extern int  pc110_ac_present(void); /* m_at_pc110.c: VIN_AC_DET */
 extern int  pc110_power_good(void); /* m_at_pc110.c: bPWRGD1# (inverted) */
 extern int  pc110_sw5v_on(void);    /* m_at_pc110.c: +5V_SW */
+extern void pc110_pmcu_pwron_req(void);  /* m_at_pc110.c: PMCU P55 -> U32A */
+extern void pc110_pmcu_resume_req(void); /* m_at_pc110.c: PMCU P57 -> BOWMAN */
 extern void pc110_ink_strobe(uint8_t val); /* m_at_pc110.c: BOWMAN MemoPad port */
 extern int  pc110_ink_enabled(void);
 
@@ -84,7 +86,9 @@ typedef struct pc110_mcu_t {
     uint32_t xdiv;              /* XIN cycles towards the next f(XIN)/16 */
 
     /* UART */
-    uint8_t rb, rb_full, tb, tx_busy;
+    uint8_t rb, rb_full;
+    uint8_t tb, tb_full; /* transmit buffer: holds the next byte while one shifts */
+    uint8_t tsr, tx_busy; /* transmit shift register, shifting */
     int     tx_us_left;
     uint8_t rx_irq_bit, tx_irq_bit;
     struct pc110_mcu_t *peer;
@@ -98,6 +102,8 @@ typedef struct pc110_mcu_t {
 
     struct pc110_kbc_t *dev;
 } pc110_mcu_t;
+
+static void mcu_uart_load(pc110_mcu_t *m);
 
 /* Internal pointing device: a PS/2 mouse on the KBC's P40 (data) and P41
    (clock). Both lines are open drain: the level is the AND of the KBC's
@@ -993,7 +999,9 @@ mcu_read(void *priv, uint16_t a)
             m->rb_full = 0;
             return m->rb;
         case 0x19:
-            return 0x80 | (m->tx_busy ? 0 : 0x05) | (m->rb_full ? 0x02 : 0);
+            /* bit 0 = TBE (transmit buffer empty), bit 1 = RBF, bit 2 = TSC
+               (transmit shift complete) */
+            return 0x80 | (m->tb_full ? 0 : 0x01) | (m->rb_full ? 0x02 : 0) | (m->tx_busy ? 0 : 0x04);
         default:
             break;
     }
@@ -1069,10 +1077,21 @@ mcu_write(void *priv, uint16_t a, uint8_t v)
 
     switch (a) {
         case 0x18:
-            m->tb         = v;
-            m->tx_busy    = 1;
-            m->tx_us_left = mcu_uart_byte_us(m);
+            /* The transmit buffer is double-buffered (datasheet, UART
+               serial I/O): a byte written while another shifts waits in
+               the buffer, and TBE comes back as soon as the buffer moves
+               to the shift register. The KBC sends a byte per player tick
+               (4.2 ms) when TBE = 1, so at 1200 baud it keeps the line
+               busy; with TBE only at the end of each byte it sent one per
+               3 ticks, and the BIOS's 8-byte commands (resent every
+               80 ms) overran its 8-byte queue. */
             mcu_log("%s TX %02X\n", m->kind ? "PMCU" : "KBC ", v);
+            m->tb      = v;
+            m->tb_full = 1;
+            if (!m->tx_busy) {
+                m->tx_us_left = 0;
+                mcu_uart_load(m);
+            }
             return;
         default:
             break;
@@ -1149,6 +1168,20 @@ mcu_write(void *priv, uint16_t a, uint8_t v)
         /* debug: PMCU port outputs (P0-P8 data/direction) */
         if (mcu_logf && (a < 0x12) && (m->mem[a] != v))
             mcu_log("PMCU port %02X %02X -> %02X (pc=%04X)\n", a, m->mem[a], v, m->cpu.pc);
+        if ((a == 0x0a) || (a == 0x0b)) {
+            /* the timed start (DA11h): P55 rising = PWRON_REQUEST (U32A
+               clocks on it), P57 falling = the wake-up to BOWMAN */
+            const uint8_t old = port_out_level(m, 5);
+            uint8_t       now;
+
+            m->mem[a] = v;
+            now       = port_out_level(m, 5);
+            if (!(old & 0x20) && (now & 0x20))
+                pc110_pmcu_pwron_req();
+            if ((old & 0x80) && !(now & 0x80))
+                pc110_pmcu_resume_req();
+            return;
+        }
         if ((a == 0x02) || (a == 0x03)) {
             /* P15 = IO1 to BOWMAN: low -> high hands it the byte on P0
                (the MemoPad packets, DC6Fh) */
@@ -1230,22 +1263,40 @@ mcu_timers(pc110_mcu_t *m, int ncyc)
     }
 }
 
+/* Move the transmit buffer into the shift register: TBE comes back, and
+   with TIC = 0 (SIO control bit 3) the transmit interrupt is requested */
+static void
+mcu_uart_load(pc110_mcu_t *m)
+{
+    m->tsr     = m->tb;
+    m->tb_full = 0;
+    m->tx_busy = 1;
+    m->tx_us_left += mcu_uart_byte_us(m); /* keeps the last byte's overshoot */
+    if (!(m->mem[0x1a] & 0x08) && (m->tx_irq_bit != 0xff))
+        mcu_req(m, 0, m->tx_irq_bit);
+}
+
 static void
 mcu_uart(pc110_mcu_t *m, int us)
 {
+    uint8_t sent;
+
     if (!m->tx_busy)
         return;
     m->tx_us_left -= us;
     if (m->tx_us_left > 0)
         return;
+    sent       = m->tsr;
     m->tx_busy = 0;
-    if (m->tx_irq_bit != 0xff)
-        mcu_req(m, 0, m->tx_irq_bit);
+    if (m->tb_full)
+        mcu_uart_load(m);
+    else if ((m->mem[0x1a] & 0x08) && (m->tx_irq_bit != 0xff))
+        mcu_req(m, 0, m->tx_irq_bit); /* TIC = 1: interrupt at shift complete */
     if (m->peer && m->peer->present) {
         if (mcu_logf && m->peer->rb_full)
             mcu_log("%s rx overrun: %02X lost (pc=%04X I=%d waiting=%d)\n", m->peer->kind ? "PMCU" : "KBC ",
                     m->peer->rb, m->peer->cpu.pc, !!(m->peer->cpu.p & M740_F_I), m->peer->cpu.waiting);
-        m->peer->rb      = m->tb;
+        m->peer->rb      = sent;
         m->peer->rb_full = 1;
         mcu_req(m->peer, 0, m->peer->rx_irq_bit);
     }
@@ -1407,7 +1458,7 @@ mcu_reset(pc110_mcu_t *m)
         m->mem[n * 2] = 0xff;
     memset(m->cnt, 0xff, sizeof(m->cnt));
     m->tdiv = 0;
-    m->rb_full = m->tx_busy = 0;
+    m->rb_full = m->tb_full = m->tx_busy = 0;
     m->dbb_sts[0] = m->dbb_sts[1] = 0;
     m->budget  = 0;
     m->ad_cyc  = 0;
