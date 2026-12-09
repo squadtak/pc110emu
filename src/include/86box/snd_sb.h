@@ -303,7 +303,7 @@ extern uint8_t sb_ess_mixer_read(uint16_t addr, void *priv);
 extern void    sb_ess_mixer_reset(sb_t *sb);
 
 extern void    ess_x488_set_bus(void *priv, int on);
-extern void    ess_x488_hw_reset(void *priv);
+extern void    ess_x488_opl_reset(void *priv);
 extern void    ess_x488_set_gain(void *priv, double gain);
 
 extern void sb_get_buffer_sbpro(int32_t *buffer, uint16_t len, void *priv);

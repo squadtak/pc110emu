@@ -6494,16 +6494,15 @@ ess_x488_set_gain(void *priv, double gain)
         ess->x488_gain = gain;
 }
 
-/* The chip's RESET pin (and the OPL's IC#, from the same board reset): the
-   DSP as after reset, the OPL's registers cleared. */
+/* The OPL's IC# (a board whose OPL has its own reset): its registers
+   cleared, the ES488 itself untouched. */
 void
-ess_x488_hw_reset(void *priv)
+ess_x488_opl_reset(void *priv)
 {
     sb_t *ess = (sb_t *) priv;
 
     if (!ess)
         return;
-    sb_doreset(&ess->dsp);
     for (int r = 0x01; r <= 0xf5; r++) {
         ess->opl.write(0x388, r, ess->opl.priv);
         ess->opl.write(0x389, 0x00, ess->opl.priv);

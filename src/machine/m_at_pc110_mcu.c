@@ -50,6 +50,7 @@ extern int  pc110_power_good(void); /* m_at_pc110.c: bPWRGD1# (inverted) */
 extern int  pc110_sw5v_on(void);    /* m_at_pc110.c: +5V_SW */
 extern void pc110_pmcu_pwron_req(void);  /* m_at_pc110.c: PMCU P55 -> U32A */
 extern void pc110_pmcu_resume_req(void); /* m_at_pc110.c: PMCU P57 -> BOWMAN */
+extern void pc110_supply_tick(double dt); /* m_at_pc110.c: main power, resume battery */
 extern void pc110_ink_strobe(uint8_t val); /* m_at_pc110.c: BOWMAN MemoPad port */
 extern int  pc110_ink_enabled(void);
 
@@ -104,6 +105,10 @@ typedef struct pc110_mcu_t {
 } pc110_mcu_t;
 
 static void mcu_uart_load(pc110_mcu_t *m);
+
+/* the power MCU over a power-off, and its supply (see pc110_mcu_reset_dev) */
+static pc110_mcu_t *pc110_pmcu_kept;
+static int          pc110_stby_dead; /* +5V_STBY gone: the power MCU stopped */
 
 /* Internal pointing device: a PS/2 mouse on the KBC's P40 (data) and P41
    (clock). Both lines are open drain: the level is the AND of the KBC's
@@ -1348,7 +1353,8 @@ pc110_mcu_tick(void *priv)
 {
     pc110_kbc_t *dev = (pc110_kbc_t *) priv;
     mcu_run(&dev->kbc, (double) MCU_HZ * SLICE_US / 1000000.0);
-    mcu_run(&dev->pmcu, (double) PMCU_XIN / pmcu_xin_per_phi(&dev->pmcu) * SLICE_US / 1000000.0);
+    if (!pc110_stby_dead)
+        mcu_run(&dev->pmcu, (double) PMCU_XIN / pmcu_xin_per_phi(&dev->pmcu) * SLICE_US / 1000000.0);
     mcu_uart(&dev->kbc, SLICE_US);
     mcu_uart(&dev->pmcu, SLICE_US);
     /* The MCUs run in SLICE_US bursts; an SMI raised at once would let the
@@ -1358,6 +1364,7 @@ pc110_mcu_tick(void *priv)
     if (dev->p27_evt && !--dev->p27_evt)
         pc110_kbc_event();
     pc110_bat_tick(SLICE_US / 1000000.0);
+    pc110_supply_tick(SLICE_US / 1000000.0);
     if (mcu_logf && !(++dev->dbg_ticks % 1000))
         mcu_log("PC kbc=%04X%s 3C=%02X sts0=%02X | pmcu=%04X%s 50=%02X 3C=%02X 3D=%02X 3E=%02X 3F=%02X 1A=%02X rbf=%d I=%d\n",
                 dev->kbc.cpu.pc, dev->kbc.cpu.waiting ? "(wit)" : "", dev->kbc.mem[0x3c], dev->kbc.dbb_sts[0],
@@ -1472,13 +1479,21 @@ mcu_reset(pc110_mcu_t *m)
     m740_reset(&m->cpu);
 }
 
+/* The power MCU runs on +5V_STBY and its RESET (P-MCU_RESET) comes from a
+   detector on +5V_STBY (schematic sheet 6, U53), so it runs on through a
+   power-off and starts again only when every supply is gone (AC, the
+   battery and the resume battery). 86Box rebuilds the machine's devices
+   at a power-on (hard reset), so its state is kept here over that. */
+
+/* The device reset (the machine's power-on): the KBC's RESET is KBRESET#,
+   from the +3V3 detector (U13), so the KBC starts again; the power MCU
+   does not (see above). */
 static void
 pc110_mcu_reset_dev(void *priv)
 {
     pc110_kbc_t *dev = (pc110_kbc_t *) priv;
 
     mcu_reset(&dev->kbc);
-    mcu_reset(&dev->pmcu);
     memset(&dev->pd, 0x00, sizeof(dev->pd));
     dev->pd.clk = dev->pd.dat = 1;
     pd_defaults(&dev->pd);
@@ -1615,6 +1630,27 @@ pc110_bat_adc(int ch)
             return pc110_bat_volt();
         default:
             return 0x00;
+    }
+}
+
+/* a battery that can still feed VSYS */
+int
+pc110_bat_has_charge(void)
+{
+    return pc110_bat_present && (pc110_bat_level > 0.0);
+}
+
+/* +5V_STBY comes (1) or goes (0): the power MCU stops without it and
+   starts from its reset (P-MCU_RESET, U53) when it is back */
+void
+pc110_pmcu_standby(int on)
+{
+    if (!on == !!pc110_stby_dead)
+        return;
+    pc110_stby_dead = !on;
+    if (pc110_mcu_cur) {
+        mcu_reset(&pc110_mcu_cur->pmcu);
+        mcu_log("power MCU %s (+5V_STBY)\n", on ? "starts again" : "stops");
     }
 }
 
@@ -1820,6 +1856,16 @@ pc110_mcu_init(UNUSED(const device_t *info))
         }
     }
     pc110_mcu_reset_dev(dev);
+    if (pc110_pmcu_kept && dev->pmcu.present && !pc110_stby_dead) {
+        pc110_mcu_t m = *pc110_pmcu_kept;
+
+        m.dev      = dev;
+        m.peer     = &dev->kbc;
+        m.cpu.priv = &dev->pmcu;
+        dev->pmcu  = m;
+        mcu_log("power MCU kept over the power-off (pc=%04X)\n", dev->pmcu.cpu.pc);
+    } else
+        mcu_reset(&dev->pmcu);
 
     io_sethandler(0x0060, 0x0001, pc110_kbc_host_read, NULL, NULL, pc110_kbc_host_write, NULL, NULL, dev);
     io_sethandler(0x0064, 0x0001, pc110_kbc_host_read, NULL, NULL, pc110_kbc_host_write, NULL, NULL, dev);
@@ -1927,6 +1973,12 @@ pc110_mcu_close(void *priv)
 
     if (dev->bz_src)
         sound_source_remove(dev->bz_src);
+    if (dev->pmcu.present && !pc110_stby_dead) {
+        if (!pc110_pmcu_kept)
+            pc110_pmcu_kept = (pc110_mcu_t *) malloc(sizeof(pc110_mcu_t));
+        if (pc110_pmcu_kept)
+            *pc110_pmcu_kept = dev->pmcu;
+    }
     if (pc110_mcu_cur == priv)
         pc110_mcu_cur = NULL;
     for (int i = 0; i < pmcu_trace_n; i++)

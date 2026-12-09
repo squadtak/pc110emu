@@ -2235,7 +2235,11 @@ pc110_resume(pc110_t *dev)
        (R300), switched by bPWRGD1#: down while suspended (schematic sheets 2,
        23). The drives come back as from power-on. */
     ide_board_power_cycle(0);
-    ess_x488_hw_reset(pc110_ess()); /* ESS_RESET, OPL_RESET */
+    /* OPL_RESET comes from +5V_SW_SWITCHED, which is down while suspended
+       (as is the YM3812's supply), so the OPL2 starts afresh. The ES488
+       runs on +5V_SW and ESS_RESET watches +5V_SW (schematic sheets 6,
+       21): both stay up while suspended, so the chip keeps its state. */
+    ess_x488_opl_reset(pc110_ess());
     softresetx86();
 }
 
@@ -2286,6 +2290,82 @@ pc110_onoff(const char *value, int cur)
    control window. */
 static void pc110_world_save(pc110_t *dev);
 
+extern int  pc110_bat_has_charge(void); /* m_at_pc110_mcu.c */
+extern void pc110_pmcu_standby(int on); /* m_at_pc110_mcu.c: +5V_STBY */
+
+/* The power goes: the machine as after the switch (memory lost) */
+static void
+pc110_power_off(pc110_t *dev, const char *why)
+{
+    dev->suspended   = 0;
+    dev->standby     = 0;
+    dev->powered_off = 1;
+    pc110_vol_apply(dev);
+    cpu_power_off    = 1;
+    f65535_set_power(0); /* no power: the panel and the CRT output are dark */
+    pc110_log("PC110: power off (%s)\n", why);
+    pc110_world_save(dev);
+}
+
+/* AC or a battery with charge in it: the main power (VSYS) */
+static int
+pc110_main_power(const pc110_t *dev)
+{
+    return dev->in_ac || pc110_bat_has_charge();
+}
+
+/* The resume battery (J6, schematic sheet 5): a small cell that holds a
+   suspended machine for a few minutes while neither AC nor the battery
+   is there, so that the battery can be swapped in suspend. While
+   suspended (bPWRGD1# high) Q15/Q5 turn on the boost converter (Q3, Q4,
+   L4) that feeds VSYS from it; while running it is charged from
+   +3V3_SWITCHED through R313 (300 ohm) and D22. How long it holds and how
+   fast it charges are not measured: taken as 5 minutes, and 1 hour to
+   charge from empty. Outside world: kept over power cycles. */
+#define PC110_RBAT_HOLD   (5.0 * 60.0)
+#define PC110_RBAT_CHARGE (60.0 * 60.0)
+static double pc110_rbat = PC110_RBAT_HOLD; /* seconds of hold left */
+
+/* Called every MCU slice (dt in seconds). Without main power a running
+   machine stops at once, a suspended one lives on the resume battery, and
+   with the machine off nothing holds +5V_STBY, so the power MCU stops too
+   (it starts again from reset when power comes back). */
+void
+pc110_supply_tick(double dt)
+{
+    pc110_t *dev = pc110_dev;
+
+    if (!dev)
+        return;
+    if (pc110_main_power(dev)) {
+        if (!dev->suspended && !dev->powered_off) {
+            pc110_rbat += dt * PC110_RBAT_HOLD / PC110_RBAT_CHARGE;
+            if (pc110_rbat > PC110_RBAT_HOLD)
+                pc110_rbat = PC110_RBAT_HOLD;
+        }
+        pc110_pmcu_standby(1);
+        return;
+    }
+    if (dev->suspended) {
+        pc110_rbat -= dt;
+        if (pc110_rbat > 0.0)
+            return;
+        pc110_rbat = 0.0;
+        pc110_power_off(dev, "suspended without AC or battery: the resume battery ran out");
+    } else if (!dev->powered_off)
+        pc110_power_off(dev, "no AC or battery");
+    pc110_pmcu_standby(0);
+}
+
+/* "machine rbat [seconds]": the resume battery's hold left */
+static int
+pc110_rbat_control(const char *value)
+{
+    if (value)
+        pc110_rbat = atof(value);
+    return (int) (pc110_rbat + 0.5);
+}
+
 static int
 pc110_control(const char *name, const char *value)
 {
@@ -2302,22 +2382,19 @@ pc110_control(const char *name, const char *value)
            start. A press while running cuts the power too. Value: 0
            running, 1 suspended, 2 off. */
         if (value && dev->powered_off) {
+            if (!pc110_main_power(dev))
+                return 2; /* nothing to start on */
             dev->powered_off = 0;
             pc_reset_hard();
             return 0;
         }
-        if (value && !dev->powered_off) {
-            dev->suspended   = 0;
-            dev->standby     = 0;
-            dev->powered_off = 1;
-            pc110_vol_apply(dev);
-            cpu_power_off    = 1;
-            f65535_set_power(0); /* no power: the panel and the CRT output are dark */
-            pc110_log("PC110: power off (switch)\n");
-        }
+        if (value && !dev->powered_off)
+            pc110_power_off(dev, "switch");
         pc110_world_save(dev);
         return dev->powered_off ? 2 : dev->suspended;
     }
+    if (!strcmp(name, "rbat"))
+        return pc110_rbat_control(value);
     if (!strcmp(name, "trackpoint")) {
         /* "fx,fy": the stick force (-1000..1000, x right, y down) */
         int fx = 0;
@@ -2622,7 +2699,7 @@ pc110_pmcu_pwron_req(void)
 {
     pc110_t *dev = pc110_dev;
 
-    if (!dev || !dev->powered_off)
+    if (!dev || !dev->powered_off || !pc110_main_power(dev))
         return;
     pc110_log("PC110: power on (power MCU, timed start)\n");
     dev->powered_off = 0;
