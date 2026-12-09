@@ -1091,8 +1091,14 @@ mcu_read(void *priv, uint16_t a)
                with the dock AC pins P34/P46 pulled up); below that it runs
                "on battery" ($6D bit 0) and the status LCD shows the battery
                or nothing instead of "AC". Levels: not measured. */
-            if ((ch == 4) || (ch == 7))
-                return pc110_ac_present() ? ((ch == 4) ? 0xd0 : 0xa0) : 0x00;
+            /* AN4 comes through the power supply's switch Q4 (PSU sheet 2:
+               VIN_AC x 0.2, buffered by U1), which is on only while
+               MONT_VOLT_ENABLE (P53) or CHG_CONT_2 (P21) is high (D3, Q5);
+               otherwise the buffer reads 0. */
+            if (ch == 4)
+                return (pc110_ac_present() && ((port_out_level(m, 5) & 0x08) || (port_out_level(m, 2) & 0x02))) ? 0xd0 : 0x00;
+            if (ch == 7)
+                return pc110_ac_present() ? 0xa0 : 0x00;
             if ((ch == 0) || (ch == 1) || (ch == 3))
                 return pc110_bat_adc(ch);
             if ((ch == 5) || (ch == 6))
