@@ -132,8 +132,14 @@ typedef struct pc110_kbc_t {
     int         p27_evt; /* slices until the P27 (SCRLKLED#) SMI is delivered */
     void       *bz_src;   /* the KBC buzzer's sound source */
     double      bz_phase; /* its square wave, in half periods */
-    double      bz_hz;    /* the tone sounding, 0 = none (for the log) */
+    double      bz_hz;    /* the tone sounding, 0 = none */
+    const int  *bz_clock; /* the source's position in its block */
+    int         bz_pos;   /* samples rendered into bz_buf */
+    int         bz_count; /* samples of the tone sounding (for the log) */
+    int32_t     bz_buf[MUSICBUFLEN];
 } pc110_kbc_t;
+
+static void pc110_buzzer_update(pc110_kbc_t *dev);
 
 static FILE *mcu_logf = NULL;
 
@@ -1057,6 +1063,9 @@ mcu_write(void *priv, uint16_t a, uint8_t v)
         m->mem[a] = v;
         return;
     }
+    /* the buzzer's tone: P6D, Timer X mode, prescaler X, Timer X */
+    if ((m->kind == MCU_KBC) && ((a == 0x0d) || (a == 0x23) || (a == 0x24) || (a == 0x25)))
+        pc110_buzzer_update((pc110_kbc_t *) m->dev);
 
     switch (a) {
         case 0x18:
@@ -1779,7 +1788,8 @@ pc110_mcu_init(UNUSED(const device_t *info))
     timer_add(&dev->timer, pc110_mcu_tick, dev, 0);
     timer_on_auto(&dev->timer, SLICE_US);
 
-    dev->bz_src = sound_source_add_stream(I_MUSIC, pc110_buzzer_get_buffer, dev);
+    dev->bz_src   = sound_source_add_stream(I_MUSIC, pc110_buzzer_get_buffer, dev);
+    dev->bz_clock = sound_source_get_pos_ptr(dev->bz_src);
 
     return dev;
 }
@@ -1799,36 +1809,64 @@ pc110_mcu_init(UNUSED(const device_t *info))
    mixer through C25 (AC coupled) and the volume pot. Here: a square wave
    of the PC speaker's size (0/1400h), through the same volume. A stopped
    timer leaves the pin still: nothing passes C25. */
+/* The tone CNTR0 gives with the KBC's registers as they are, 0 = still */
+static double
+pc110_buzzer_hz(const pc110_mcu_t *m)
+{
+    const uint8_t tm = m->mem[0x23];
+
+    if (!m->present || ((tm & 0x0b) != 0x01) || !(m->mem[0x0d] & 0x02))
+        return 0.0;
+    return 4000000.0 / 16.0 / (m->mem[0x24] + 1) / (m->mem[0x25] + 1) / 2.0;
+}
+
+/* Render the wave up to now (the MCUs run in SLICE_US slices, so "now" is
+   good to 100 us), as the PC speaker does (snd_speaker.c): called before
+   the KBC writes a register the tone depends on, and at each block. A
+   click (one 4.2 ms tick of the player) then sounds whole, and at once. */
+static void
+pc110_buzzer_update(pc110_kbc_t *dev)
+{
+    const int clk = SOUND_CLOCK(dev->bz_clock, music_pos_global);
+    const double hz = pc110_buzzer_hz(&dev->kbc);
+
+    if (hz != dev->bz_hz) {
+        if (dev->bz_hz != 0.0)
+            mcu_log("KBC buzzer: %.0f Hz for %d samples\n", dev->bz_hz, dev->bz_count);
+        mcu_log("KBC buzzer: %.0f Hz\n", hz);
+        dev->bz_count = 0;
+        if (dev->bz_hz == 0.0)
+            dev->bz_phase = 0.0; /* CNTR0 starts low (TM bit 2 = 1) */
+        dev->bz_hz = hz;
+    }
+    for (; (dev->bz_pos < clk) && (dev->bz_pos < MUSICBUFLEN); dev->bz_pos++) {
+        int32_t val = 0;
+
+        if (hz != 0.0) {
+            dev->bz_count++;
+            val = (((long) dev->bz_phase) & 1) ? 0x1400 : 0;
+            dev->bz_phase += 2.0 * hz / (double) MUSIC_FREQ; /* half periods */
+            if (dev->bz_phase >= 65536.0)
+                dev->bz_phase -= 65536.0;
+        }
+        dev->bz_buf[dev->bz_pos] = val;
+    }
+}
+
 static void
 pc110_buzzer_get_buffer(int32_t *buffer, uint16_t len, void *priv)
 {
-    pc110_kbc_t       *dev = (pc110_kbc_t *) priv;
-    const pc110_mcu_t *m   = &dev->kbc;
-    const uint8_t      tm  = m->mem[0x23];
-    double             hz;
-    double             step;
-    const double       gain = pc110_audio_gain();
+    pc110_kbc_t *dev  = (pc110_kbc_t *) priv;
+    const double gain = pc110_audio_gain();
 
-    if (!m->present || ((tm & 0x0b) != 0x01) || !(m->mem[0x0d] & 0x02))
-        hz = 0.0;
-    else
-        hz = 4000000.0 / 16.0 / (m->mem[0x24] + 1) / (m->mem[0x25] + 1) / 2.0;
-    if (hz != dev->bz_hz) {
-        mcu_log("KBC buzzer: %.0f Hz\n", hz);
-        dev->bz_hz = hz;
-    }
-    if (hz == 0.0)
-        return;
-    step = 2.0 * hz / (double) MUSIC_FREQ; /* half periods per sample */
-    for (uint16_t c = 0; c < len * 2; c += 2) {
-        const int32_t val = (int32_t) (((((long) dev->bz_phase) & 1) ? 0x1400 : 0) * gain);
+    pc110_buzzer_update(dev);
+    for (uint16_t c = 0; c < len; c++) {
+        const int32_t val = (int32_t) (((c < dev->bz_pos) ? dev->bz_buf[c] : 0) * gain);
 
-        buffer[c] += val;
-        buffer[c + 1] += val;
-        dev->bz_phase += step;
-        if (dev->bz_phase >= 65536.0)
-            dev->bz_phase -= 65536.0;
+        buffer[c * 2] += val;
+        buffer[c * 2 + 1] += val;
     }
+    dev->bz_pos = 0;
 }
 
 static void
