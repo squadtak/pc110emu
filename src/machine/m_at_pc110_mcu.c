@@ -1094,9 +1094,11 @@ mcu_read(void *priv, uint16_t a)
             /* AN4 comes through the power supply's switch Q4 (PSU sheet 2:
                VIN_AC x 0.2, buffered by U1), which is on only while
                MONT_VOLT_ENABLE (P53) or CHG_CONT_2 (P21) is high (D3, Q5);
-               otherwise the buffer reads 0. */
+               otherwise the buffer reads 0. The A/D's full scale is VREF =
+               4.096 V (LM4040, PSU sheet 4), so the 10.5 V adapter gives
+               2.1 V = 83h. */
             if (ch == 4)
-                return (pc110_ac_present() && ((port_out_level(m, 5) & 0x08) || (port_out_level(m, 2) & 0x02))) ? 0xd0 : 0x00;
+                return (pc110_ac_present() && ((port_out_level(m, 5) & 0x08) || (port_out_level(m, 2) & 0x02))) ? 0x83 : 0x00;
             if (ch == 7)
                 return pc110_ac_present() ? 0xa0 : 0x00;
             if ((ch == 0) || (ch == 1) || (ch == 3))
