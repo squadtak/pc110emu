@@ -13,6 +13,13 @@
  *          powered by PLUTO's MODEM_ENABLE. The BIOS switches it on and off
  *          together with UART 1 (SMI 8301h, virtual register 92h bit 7).
  *
+ *          Power (schematic sheet 28): MODEM_ENABLE high turns on
+ *          +5V_MODEM (Q18, Q16) and the TXD/RTS/DTR buffers (U64). It is
+ *          PLUTO 02h bit 0, 0 = on: the SMM (3800:4939) clears it when it
+ *          powers UART 1 (CR2 bit 3) and sets it when it powers UART 1
+ *          down. Unpowered, the modem hears nothing and forgets its
+ *          settings.
+ *
  *          This is a minimal Hayes AT command responder, enough for the
  *          Easy-Setup "Internal Modem" test: command echo, ATI (a line
  *          starting with "Ver."), ATI2 (ROM test, "OK"), and the usual
@@ -50,7 +57,10 @@ typedef struct pc110_modem_t {
     int  in_cmd;
 
     int echo, verbose, quiet;
+    int power; /* MODEM_ENABLE */
 } pc110_modem_t;
+
+static pc110_modem_t *pm_cur;
 
 enum {
     RES_OK         = 0,
@@ -201,6 +211,8 @@ pm_rx(UNUSED(struct serial_s *serial), void *priv, uint8_t data)
     char           c   = (char) (data & 0x7f);
     char           u   = ((c >= 'a') && (c <= 'z')) ? (char) (c - 0x20) : c;
 
+    if (!dev->power)
+        return;
     if (dev->echo)
         pm_put(dev, data);
 
@@ -257,6 +269,24 @@ pm_dtr(UNUSED(struct serial_s *serial), int status, void *priv)
     }
 }
 
+/* MODEM_ENABLE (PLUTO 02h bit 0 = 0): on powers the modem up in its
+   defaults, off drops everything it held */
+void
+pc110_modem_power(int on)
+{
+    pc110_modem_t *dev = pm_cur;
+
+    if (!dev || (!!on == dev->power))
+        return;
+    dev->power    = !!on;
+    dev->out_head = dev->out_tail = 0;
+    dev->cmd_len  = 0;
+    dev->in_cmd   = 0;
+    dev->prev     = 0;
+    dev->last_cmd[0] = 0;
+    pm_defaults(dev);
+}
+
 static void *
 pc110_modem_init(UNUSED(const device_t *info))
 {
@@ -266,6 +296,7 @@ pc110_modem_init(UNUSED(const device_t *info))
     timer_add(&dev->timer, pm_tx_timer, dev, 0);
     /* COM1 = Super I/O UART 1 */
     dev->port = serial_attach_ex_2(0, NULL, pm_rx, pm_dtr, dev);
+    pm_cur    = dev;
     return dev;
 }
 
@@ -276,6 +307,8 @@ pc110_modem_close(void *priv)
 
     if (dev->port)
         serial_port_detach(dev->port);
+    if (pm_cur == dev)
+        pm_cur = NULL;
     free(dev);
 }
 

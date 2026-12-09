@@ -1380,6 +1380,7 @@ pc110_read(uint16_t port, void *priv)
 /* DEBUG (temporary): I/O made by code below A000h (Easy-Setup, programs) */
 extern void (*io_trace_hook)(int wr, int size, uint16_t port, uint32_t val);
 extern const device_t pc110_modem_device; /* m_at_pc110_modem.c */
+extern void           pc110_modem_power(int on);
 
 static int pc110_iolog = 0;
 
@@ -2049,8 +2050,10 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
                 f65535_set_stndby(val & 0x80);
                 f65535_set_panel_power(!(val & 0x10));
             }
-            if (dev->ecb_index == 0x02)
+            if (dev->ecb_index == 0x02) {
                 pc110_audio_route(dev);
+                pc110_modem_power(!(val & 0x01)); /* MODEM_ENABLE, sheet 28 */
+            }
             break;
         default:
             break;
@@ -2202,6 +2205,7 @@ pc110_reset(void *priv)
     pc110_update_decode(dev);
     pc110_font_update(dev);
     pc110_audio_route(dev);
+    pc110_modem_power(!(dev->ecb[0x02] & 0x01));
 }
 
 /* KBC P27 (SCRLKLED#) falling edge, seen by BOWMAN: the KBC queued a byte
