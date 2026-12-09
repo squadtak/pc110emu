@@ -48,6 +48,7 @@
 #include <86box/fdc_ext.h>
 #include <86box/hdc.h>
 #include <86box/hdd.h>
+#include <86box/hdc_ide.h>
 #include <86box/keyboard.h>
 #include <86box/port_92.h>
 #include <86box/video.h>
@@ -206,6 +207,9 @@ typedef struct pc110_t {
     uint8_t      bank_cd[4], bank_rd[4]; /* the DRAM's column / row address bits */
     /* The card's RAM_ID0/RAM_ID1 pins (pulled up, 470k), read by PLUTO. */
     uint8_t card_id;
+    /* A CompactFlash card in the CF slot (J11): its CD1#/CD2# pins are tied
+       to ground on the card and go to PLUTO (IDE_CF_CD1#/CD2#). */
+    uint8_t cf_card;
 } pc110_t;
 
 /* ---- SMRAM ---------------------------------------------------------------- */
@@ -1205,6 +1209,13 @@ pc110_read(uint16_t port, void *priv)
                report (E000:C202) and the BIOS read them here. */
             if (dev->ecb_index == 0x04)
                 ret = (ret & 0xfc) | dev->card_id;
+            /* 04h bits 6-5: the CF slot's card detect, IDE_CF_CD2#/CD1#
+               (PLUTO pins 1, 2; schematic sheets 15, 23), 0 with a card in.
+               POST (F000:3E0B) reads them after finding a drive at 1F1h
+               and sets CMOS 81h bit 5 when both are 0. Real board without
+               a CF card: 04h = FEh. */
+            if ((dev->ecb_index & 0x1f) == 0x04)
+                ret = (ret & ~0x60) | (dev->cf_card ? 0x00 : 0x60);
             /* inputs (real REGDUMP in eight dock/AC/battery conditions):
                04h bits 4-3 = 0 docked, 06h bit 1 and 09h bit 3 = 0 on AC */
             if ((dev->ecb_index & 0x1f) == 0x04)
@@ -2083,6 +2094,10 @@ pc110_resume(pc110_t *dev)
     for (int n = 0; n < 6; n++)
         dev->block2[0xc2 + (n << 3)] &= 0x7f;
     timer_disable(&dev->smi_tick);
+    /* +3V3_STORAGE (the internal flash disk and the CF slot) is +3V3_SWITCHED
+       (R300), switched by bPWRGD1#: down while suspended (schematic sheets 2,
+       23). The drives come back as from power-on. */
+    ide_board_power_cycle(0);
     softresetx86();
 }
 
@@ -2502,6 +2517,12 @@ pc110_init(UNUSED(const device_t *info))
     cpu_smm_uncached = 1;
     machine_control_hook = pc110_control;
     f65535_ldev_hook = pc110_vga_ldev;
+    /* The IDE bus has the internal 4 MB flash disk (U42, -CSEL grounded:
+       master) and the CF slot (J11, -CSEL open: slave). A drive set up as
+       the slave is the card in the CF slot. */
+    for (int i = 0; i < HDD_NUM; i++)
+        if ((hdd[i].bus_type == HDD_BUS_IDE) && (hdd[i].ide_channel == 1) && hdd[i].fn[0])
+            dev->cf_card = 1;
     dev->in_docked   = 1;
     dev->in_ext_fdd  = (fdd_get_type(&drives[0]) != 0);
     dev->in_crt      = 0;
@@ -2810,11 +2831,13 @@ machine_at_pc110_init(const machine_t *model)
        at 3F0h/3F1h, entered with 55h 55h). The BIOS SMM handler moves the
        parallel port through CR1 (3BCh/378h/278h) and the Easy-Setup system
        board test (DEV 9) checks each address; COM1 gets a loopback test. */
-    device_add_params(&fdc37c6xx_device, (void *) FDC37C665);
+    /* The IDE chip selects (IDE_nCS0/1) come from the FDC37C665's nHDCS0/1
+       (schematic sheet 20), so the IDE ports follow its CR0 bit 0: POST
+       (F000:3DF1) turns it off when no drive answers at 1F1h. */
+    device_add(&ide_isa_device);
+    device_add_params(&fdc37c6xx_device, (void *) (FDC37C665 | FDC37C6XX_IDE_PRI));
     /* Internal modem on UART 1 (a minimal Hayes AT responder) */
     device_add(&pc110_modem_device);
-
-    device_add(&ide_isa_device);
 
     if (gfxcard[0] == VID_INTERNAL)
         device_add(machine_get_vid_device(machine));

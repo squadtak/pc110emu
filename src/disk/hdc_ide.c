@@ -4499,6 +4499,29 @@ ide_board_reset(int board)
         ide_drive_reset(d);
 }
 
+/* The drives on a board lose their power and get it back (a machine that
+   switches the disks' supply off, e.g. while suspended): besides the reset,
+   they forget what the host set up - the geometry from INITIALIZE DEVICE
+   PARAMETERS and the READ/WRITE MULTIPLE block size. */
+void
+ide_board_power_cycle(int board)
+{
+    if ((board < 0) || (board >= IDE_BUS_MAX) || (ide_boards[board] == NULL))
+        return;
+
+    for (int d = (board << 1); d < ((board << 1) + 2); d++) {
+        ide_t *ide = ide_drives[d];
+
+        if ((ide == NULL) || (ide->type != IDE_HDD))
+            continue;
+        ide->cfg_spt   = ide->spt;
+        ide->cfg_hpc   = ide->hpc;
+        ide->blocksize = 0;
+    }
+
+    ide_board_reset(board);
+}
+
 void
 ide_drives_set_shadow(void)
 {

@@ -275,6 +275,7 @@ extern uint8_t ide_read_ali_75(void);
 extern uint8_t ide_read_ali_76(void);
 
 extern void    ide_hard_reset(void);
+extern void    ide_board_power_cycle(int board);
 
 #ifdef EMU_DEVICE_H
 typedef bus_owner_t ide_owner_t;
