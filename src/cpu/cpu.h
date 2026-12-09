@@ -689,6 +689,12 @@ extern int reg_op_waitstates;
 extern int cpu_old_paging;
 extern int cpu_cache_int_enabled;
 extern int cpu_smm_uncached;
+/* CPU clock divider (the 486SL's CPUPWRMODE speed field, set by the
+   machine): every instruction takes cpu_clk_div times its CPU clocks, but
+   not the cpu_bus_fixed_cycles of it that a device charged as fixed bus
+   time (an ISA cycle takes as long at any CPU clock). */
+extern int     cpu_clk_div;
+extern int32_t cpu_bus_fixed_cycles;
 extern int cpu_cache_ext_enabled;
 extern int cpu_isa_speed;
 extern int cpu_pci_speed;

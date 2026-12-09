@@ -1411,6 +1411,14 @@ exec386_dynarec_common(int32_t cycs, const int dbg)
             /* Moved on by linked blocks, and by a TSC write (update_tsc_write()). */
             oldtsc = tsc_old;
 
+            /* CPU clock divided (block granularity): see exec386_common() */
+            if (cpu_clk_div > 1) {
+                int32_t clk = oldcyc - cycles - cpu_bus_fixed_cycles;
+                if (clk > 0)
+                    cycles -= clk * (cpu_clk_div - 1);
+            }
+            cpu_bus_fixed_cycles = 0;
+
             /* Every test below fails while none of its inputs is set, the
                clock control's included. */
             if (cpu_after_block_due()) {
@@ -1985,6 +1993,15 @@ block_ended:
                     }
                 }
             }
+
+            /* CPU clock divided: the instruction's own clocks take longer,
+               fixed bus time does not */
+            if (cpu_clk_div > 1) {
+                int32_t clk = ins_cycles - cycles - cpu_bus_fixed_cycles;
+                if (clk > 0)
+                    cycles -= clk * (cpu_clk_div - 1);
+            }
+            cpu_bus_fixed_cycles = 0;
 
             ins_cycles -= cycles;
             tsc += ins_cycles;

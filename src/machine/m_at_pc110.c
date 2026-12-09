@@ -1045,18 +1045,46 @@ pc110_smout(pc110_t *dev)
    - 3DAh (the F65535, on the local bus): 0.57 us, ISA_CYCLES(2);
    - word 22h (CPUPWRMODE, inside the 486SL): 0.48 us, ISA_CYCLES(1); the
      IBU (700h-70Fh) is inside the CPU too and is taken the same way.
-   An 8-bit device takes a word as two cycles (the IDE data ports are 16-bit). */
+   An 8-bit device takes a word as two cycles (the IDE data ports are 16-bit).
+   With the CPU clock divided (CPUPWRMODE bits 6-5, pc110_cpu_speed()), the
+   real board's loops (SPDTEST/RFCOST, 2026-12-09; Fast/Medium/Slow):
+   MOV AL,AH and memory 0.246/0.489/0.976 us, word 22h 0.727/1.452/2.901 us
+   (all CPU clocks), IN 61h 2.016/2.782/4.351 us = about 0.77 us of CPU
+   clocks + 1.25 us fixed. So an AT-bus cycle is 6 CPU clocks (synchronising
+   to the bus) plus fixed time; the CPU-internal ports are all CPU clocks;
+   the local bus (F65535) is not measured and is kept fixed. */
+#define PC110_ISA_CPU_CLKS 6
 static void
 pc110_bus_time(int size, uint16_t port)
 {
-    if ((port >= 0x03b0) && (port <= 0x03df))
+    int32_t t;
+    int     n = size;
+
+    if ((port >= 0x03b0) && (port <= 0x03df)) {
         cycles -= ISA_CYCLES(2);
-    else if (((port == 0x0022) && (size >= 2)) || ((port & 0xfff0) == 0x0700))
-        cycles -= ISA_CYCLES(1);
-    else if ((size >= 2) && ((port == 0x01f0) || (port == 0x0170)))
-        cycles -= ISA_CYCLES(12) * (size >> 1);
-    else
-        cycles -= ISA_CYCLES(12) * size;
+        cpu_bus_fixed_cycles += ISA_CYCLES(2);
+        return;
+    }
+    if (((port == 0x0022) && (size >= 2)) || ((port & 0xfff0) == 0x0700)) {
+        cycles -= ISA_CYCLES(1); /* CPU clocks */
+        return;
+    }
+    if ((size >= 2) && ((port == 0x01f0) || (port == 0x0170)))
+        n = size >> 1;
+    t = ISA_CYCLES(12);
+    cycles -= t * n;
+    if (t > PC110_ISA_CPU_CLKS)
+        cpu_bus_fixed_cycles += (t - PC110_ISA_CPU_CLKS) * n;
+}
+
+/* CPUPWRMODE bits 6-5: the CPU clock divided by 1, 2, 4 (8). The SMM puts
+   the PS2 SPEED setting there (3800:5EFD, from virtual register 91h):
+   Fast 00h, Medium 20h, Slow 40h; the real board runs 1/2 and 1/4 as fast
+   (SPDTEST). 3 (1/8) is not seen from the BIOS. */
+static void
+pc110_cpu_speed(const pc110_t *dev)
+{
+    cpu_clk_div = 1 << ((dev->cfg22 >> 5) & 0x03);
 }
 
 static void
@@ -1708,6 +1736,7 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
             } else
                 dev->pwr_step = 0;
             dev->cfg22 = val;
+            pc110_cpu_speed(dev);
             break;
         case 0x0023:
             /* bit 0 (bit 8 of the word) = 1 locks CPUPWRMODE again
@@ -2040,6 +2069,7 @@ pc110_regs_init(pc110_t *dev)
     dev->ecb_index = dev->eca_index = 0;
     dev->cfg22 = 0x00;
     dev->cfg23 = 0x01;
+    pc110_cpu_speed(dev);
     dev->pwr_unlock = dev->pwr_step = 0;
     dev->scamp_gate = dev->block2_gate = dev->eced_gate = dev->unlock_step = 0;
     dev->planar_setup   = 0xff;
@@ -2636,6 +2666,7 @@ pc110_close(void *priv)
     io_trace_hook = NULL;
     pic_raise_hook = NULL;
     cpu_smm_uncached = 0;
+    cpu_clk_div      = 1;
     machine_control_hook = NULL;
     f65535_ldev_hook = NULL;
     timer_disable(&dev->pm_timer);

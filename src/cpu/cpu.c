@@ -215,6 +215,8 @@ int reg_op_waitstates; /* Extra cycles added to pure register/branch instruction
                            io_waitstates. */
 int cpu_cache_int_enabled;
 int cpu_smm_uncached; /* the board's SMRAM is not cacheable (set by the machine) */
+int     cpu_clk_div = 1;
+int32_t cpu_bus_fixed_cycles;
 int cpu_cache_ext_enabled;
 int cpu_old_paging;
 int cpu_isa_speed;
