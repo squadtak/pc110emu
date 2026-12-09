@@ -1540,7 +1540,9 @@ pc110_mcu_reset_dev(void *priv)
 /* ---- the battery -------------------------------------------------------------
    What the PMCU sees of the battery pack (schematic sheet 3): AN3 =
    PSU_BAT_MONT_VOLT (battery voltage), AN0 = discharge current, AN1 = charge
-   current, AN2 = J17_4 (a pin of the battery connector). The firmware:
+   current, AN2 = J17_4 (pin 4 of J4, the microphone / RTC battery connector,
+   sheet 2; R41 10k to VREF): a temperature, by the firmware's use. The
+   firmware:
    - AN3 goes to $6A/$71 (D6FBh); $71 >= 2Ah means a battery is there
      (D075h), of type $C7 (73h = 9, else 8; $C7 comes from the SMM, DDEEh).
    - The first capacity ($6E, %) is looked up from the voltage (CFD7h) in a
@@ -1558,7 +1560,9 @@ pc110_mcu_reset_dev(void *priv)
    - It charges only through its own outputs P20 = PSU_CHG_CONT_1 and P21 =
      PSU_CHG_CONT_2 (sheet 3; on at CA8Dh/CAA9h, CB62h, off at CC6Ch), and
      only when it decides to (CA20h: AC, battery type, voltage, $6E < 95%,
-     AN2 = J17-4 in the window $F0-$EDh; not while the system runs unless
+     AN2 at or above $F0 and below $ED, by default 53h and B6h (E810h; the
+     UART commands 'a' and 'b' change them, E0AFh); from $EE = 9Fh up the
+     fast charge is left to type 8 packs; not while the system runs unless
      $C1 bit 4, C9CDh).
    The pack is modelled as a charge level (%), charged while P20 or P21 is
    driven high and AC is there, run down on battery (rates not measured:
@@ -1771,8 +1775,10 @@ pc110_mcu_init(UNUSED(const device_t *info))
     dev->kbc.tx_irq_bit  = 0xff;
     dev->pmcu.rx_irq_bit = 2;
     dev->pmcu.tx_irq_bit = 3;
-    /* A/D: discharge current, charge current, J17-4, battery voltage,
-       AC voltage, memo pad x2, dock voltage. Healthy battery on AC. */
+    /* A/D: discharge current, charge current, J17-4 (a temperature: 80h,
+       as a 10k thermistor against R41 10k at room temperature, inside the
+       firmware's charging window 53h-B5h), battery voltage, AC voltage,
+       memo pad x2, dock voltage. Healthy battery on AC. */
     {
         static const uint8_t adc[8] = { 0x10, 0x10, 0x80, 0xc0, 0xd0, 0x80, 0x80, 0x00 };
         memcpy(dev->pmcu.adc, adc, 8);
