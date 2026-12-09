@@ -43,8 +43,15 @@
    are never configured, saved or listed as hard disks.
  */
 #define HDD_RDISK_SLOTS     4
-#define HDD_SLOTS           (HDD_NUM + HDD_RDISK_SLOTS)
-#define HDD_IS_RDISK_SLOT(id) (((id) >= HDD_NUM) && ((id) < HDD_SLOTS))
+#define HDD_IS_RDISK_SLOT(id) (((id) >= HDD_NUM) && ((id) < (HDD_NUM + HDD_RDISK_SLOTS)))
+/*
+   One more slot for a drive built into the machine (the IBM PC110's flash
+   disk). The machine fills it in before its IDE controller is added; the
+   IDE code then attaches it to its channel in place of any configured disk
+   there. It is never configured, saved or listed as a hard disk.
+ */
+#define HDD_FIXED_SLOT      (HDD_NUM + HDD_RDISK_SLOTS)
+#define HDD_SLOTS           (HDD_FIXED_SLOT + 1)
 
 /* Hard Disk bus types. */
 #if 0
@@ -227,6 +234,10 @@ typedef struct hard_disk_t {
     const char        *model;
 
     const char        *version;
+
+    /* A drive's own IDENTIFY DEVICE data (256 words), for a drive built into
+       the machine; words 54-59 are still kept up to date by the IDE code. */
+    const uint16_t    *identify;
 
     char               custom_vendor[9];
     char               custom_model[41];

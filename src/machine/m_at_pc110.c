@@ -56,6 +56,7 @@
 #include <86box/keyboard.h>
 #include <86box/port_92.h>
 #include <86box/video.h>
+#include <86box/plat.h>
 #include <86box/plat_unused.h>
 #include <86box/machine.h>
 #include <86box/thread.h>
@@ -2787,7 +2788,7 @@ pc110_init(UNUSED(const device_t *info))
     cpu_smm_uncached = 1;
     machine_control_hook = pc110_control;
     f65535_ldev_hook = pc110_vga_ldev;
-    /* The IDE bus has the internal 4 MB flash disk (U42, -CSEL grounded:
+    /* The IDE bus has the internal flash disk (U42, -CSEL grounded:
        master) and the CF slot (J11, -CSEL open: slave). A drive set up as
        the slave is the card in the CF slot. */
     for (int i = 0; i < HDD_NUM; i++)
@@ -3007,18 +3008,79 @@ pc110_cmos_rom_defaults(uint8_t *c, int size)
    Without this, POST logs 161/162/163 and falls back to floppy-only booting,
    as the real machine does with a dead battery. (A dead-battery CMOS can
    still be tested: write an NVR file filled with FFh.) */
+/* The internal flash disk: SanDisk's flash chipset (controller U42, flash
+   U41; schematic sheets 23-24), master on the IDE bus. It is part of the
+   machine, so it is not one of the configured hard disks: its image is
+   ibmpc110_flashdisk.img in the NVR folder, created blank when missing, and it
+   answers IDENTIFY DEVICE with the real board's data (IDENT.COM,
+   2026-12-10): "SunDisk SDP3B-4", firmware "Rev 1.20", 123 cylinders,
+   2 heads, 32 sectors (7872 sectors, 3.84 MB), multiple 1, LBA, no DMA.
+   Words 128-146 are the vendor's own (the serial number again). */
+#define PC110_FLASH_CYL  123
+#define PC110_FLASH_HEAD 2
+#define PC110_FLASH_SPT  32
+
+static const uint16_t pc110_flash_identify[256] = {
+    0x848a, 0x007b, 0x0000, 0x0002, 0x0000, 0x0240, 0x0020, 0x0000,
+    0x1ec0, 0x0000, 0x2020, 0x2020, 0x2020, 0x2020, 0x204d, 0x5a58,
+    0x3030, 0x3032, 0x3736, 0x3334, 0x0002, 0x0002, 0x0004, 0x5265,
+    0x7620, 0x312e, 0x3230, 0x5375, 0x6e44, 0x6973, 0x6b20, 0x5344,
+    0x5033, 0x422d, 0x3420, 0x2020, 0x2020, 0x2020, 0x2020, 0x2020,
+    0x2020, 0x2020, 0x2020, 0x2020, 0x2020, 0x2020, 0x2020, 0x0001,
+    0x0000, 0x0200, 0x0000, 0x0001, 0x0000, 0x0001, 0x007b, 0x0002,
+    0x0020, 0x1ec0, 0x0000, 0x0100, 0x1ec0, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x2020,
+    0x2020, 0x2020, 0x2020, 0x2020, 0x2020, 0x204d, 0x5a58, 0x3030,
+    0x3032, 0x3736, 0x3334, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+};
+
+static void
+pc110_flash_disk(void)
+{
+    hard_disk_t *hd    = &hdd[HDD_FIXED_SLOT];
+    const long   bytes = (long) PC110_FLASH_CYL * PC110_FLASH_HEAD * PC110_FLASH_SPT * 512;
+    FILE        *f;
+
+    memset(hd, 0x00, sizeof(hard_disk_t));
+    snprintf(hd->fn, sizeof(hd->fn), "%s", nvr_path("ibmpc110_flashdisk.img"));
+
+    /* a blank flash disk the first time (unformatted, as a new chip) */
+    f = plat_fopen(hd->fn, "rb");
+    if (f == NULL) {
+        f = plat_fopen(hd->fn, "wb");
+        if (f != NULL) {
+            if (fseek(f, bytes - 1, SEEK_SET) == 0)
+                fputc(0x00, f);
+        }
+    }
+    if (f != NULL)
+        fclose(f);
+
+    hd->bus_type    = HDD_BUS_IDE;
+    hd->bus_mode    = 1; /* PIO only */
+    hd->ide_channel = 0;
+    hd->tracks      = PC110_FLASH_CYL;
+    hd->hpc         = PC110_FLASH_HEAD;
+    hd->spt         = PC110_FLASH_SPT;
+    hd->identify    = pc110_flash_identify;
+}
+
 static void
 pc110_cmos_defaults(nvr_t *nvr)
 {
     uint8_t *c   = nvr->regs;
-    int      hd0 = 0;
+    int      hd0 = 1; /* the internal flash disk */
     uint32_t ext;
     uint32_t above16;
     uint16_t sum = 0;
-
-    for (int i = 0; i < HDD_SLOTS; i++)
-        if ((hdd[i].bus_type == HDD_BUS_IDE) && (hdd[i].ide_channel == 0) && hdd[i].fn[0])
-            hd0 = 1;
 
     ext     = (mem_size > 1024) ? (mem_size - 1024) : 0;
     above16 = (mem_size > 16384) ? ((mem_size - 16384) / 64) : 0;
@@ -3195,6 +3257,7 @@ machine_at_pc110_init(const machine_t *model)
     /* The IDE chip selects (IDE_nCS0/1) come from the FDC37C665's nHDCS0/1
        (schematic sheet 20), so the IDE ports follow its CR0 bit 0: POST
        (F000:3DF1) turns it off when no drive answers at 1F1h. */
+    pc110_flash_disk();
     device_add(&ide_isa_device);
     /* Its DRV2/nADRx/PINTR2 pin goes to IRQ5 (sheet 20): with CR3 bits 7
        and 2 set the parallel port's interrupt is IRQ5. The SMM sets bit 7

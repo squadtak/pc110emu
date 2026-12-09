@@ -827,6 +827,26 @@ ide_hd_identify(const ide_t *ide)
     uint64_t full_size      = (((uint64_t) hdd[ide->hdd_num].tracks) *
                               hdd[ide->hdd_num].hpc * hdd[ide->hdd_num].spt);
 
+    if (hdd[ide->hdd_num].identify != NULL) {
+        /* The drive's own data. Words 54-58 (current geometry and its
+           capacity) follow INITIALIZE DRIVE PARAMETERS, and word 59 the
+           SET MULTIPLE block count with its valid bit always set (as
+           SanDisk's flash chipset, Flash ChipSet Product Manual 9.1.5). */
+        uint32_t chs;
+
+        memcpy(ide->buffer, hdd[ide->hdd_num].identify, 512);
+        if (ide->params_specified) {
+            ide->buffer[54] = (full_size / ide->cfg_hpc) / ide->cfg_spt;
+            ide->buffer[55] = ide->cfg_hpc;
+            ide->buffer[56] = ide->cfg_spt;
+        }
+        chs = ide->buffer[54] * ide->buffer[55] * ide->buffer[56];
+        ide->buffer[57] = chs & 0xffff;
+        ide->buffer[58] = chs >> 16;
+        ide->buffer[59] = 0x0100 | ide->blocksize;
+        return;
+    }
+
     device_identify[6] = (ide->hdd_num / 10) + 0x30;
     device_identify[7] = (ide->hdd_num % 10) + 0x30;
     ide_log("IDE Identify: %s\n", device_identify);
@@ -1003,9 +1023,12 @@ ide_identify(ide_t *ide)
         ide->identify((const ide_t *) ide, !IDE_ATAPI_IS_EARLY && !board->force_ata3 && (bm != NULL));
     else if (ide->cf)
         ide_cf_identify(ide);
-    else if (ide->type == IDE_HDD)
+    else if (ide->type == IDE_HDD) {
         ide_hd_identify(ide);
-    else {
+        /* a drive with its own IDENTIFY data reports its own modes */
+        if (hdd[ide->hdd_num].identify != NULL)
+            return;
+    } else {
         fatal("IDE IDENTIFY or IDENTIFY PACKET DEVICE on non-attached IDE device\n");
         return;
     }
@@ -1254,6 +1277,9 @@ loadhd(ide_t *ide, int d, UNUSED(const char *fn))
     }
 
     hdd_preset_apply(d);
+    /* a drive with its own IDENTIFY data has its own multiple limit */
+    if (hdd[d].identify != NULL)
+        hdd[d].max_multiple_block = hdd[d].identify[47] & 0xff;
 
     ide->spt = ide->cfg_spt = hdd[d].spt;
     ide->hpc = ide->cfg_hpc = hdd[d].hpc;
@@ -3458,7 +3484,20 @@ ide_callback(void *priv)
             break;
 
         case WIN_SET_MULTIPLE_MODE:
-            if (ide->cf ? (ide->tf->secount > IDE_CF_MAX_MULTIPLE ||
+            if ((ide->type == IDE_HDD) && (hdd[ide->hdd_num].identify != NULL)) {
+                /* A drive with its own IDENTIFY data takes 0 (multiple
+                   disabled) up to its maximum; any other count is aborted
+                   and disables the multiple commands. */
+                if (ide->tf->secount > hdd[ide->hdd_num].max_multiple_block) {
+                    ide->blocksize = 0;
+                    err = ABRT_ERR;
+                } else {
+                    ide->blocksize   = ide->tf->secount;
+                    ide->tf->atastat = DRDY_STAT | DSC_STAT;
+
+                    ide_irq_raise(ide);
+                }
+            } else if (ide->cf ? (ide->tf->secount > IDE_CF_MAX_MULTIPLE ||
                           (ide->tf->secount & (ide->tf->secount - 1))) :
                          ((ide->type == IDE_ATAPI) || (ide->tf->secount < 2) ||
                           (ide->tf->secount > hdd[ide->hdd_num].max_multiple_block)))
@@ -3790,7 +3829,9 @@ ide_drive_setup(ide_t *dev)
     if (dev->type != IDE_HDD)
         dev->cfg_spt = dev->cfg_hpc = 0;
     if (dev->type == IDE_HDD) {
-        dev->blocksize = hdd[dev->hdd_num].max_multiple_block;
+        /* A drive with its own IDENTIFY data powers up with the multiple
+           commands disabled, as the ATA standard has it. */
+        dev->blocksize = hdd[dev->hdd_num].identify ? 0 : hdd[dev->hdd_num].max_multiple_block;
 
         /* Calculate the default heads and sectors. */
         uint32_t d_hpc    = dev->hpc;
@@ -4000,6 +4041,19 @@ ide_board_setup(const int board)
     }
 
     c = 0;
+    /* A drive built into the machine takes its channel first. */
+    if (!ide_lpt_port[board] && (hdd[HDD_FIXED_SLOT].bus_type == HDD_BUS_IDE) &&
+        (hdd[HDD_FIXED_SLOT].ide_channel >= min_ch) && (hdd[HDD_FIXED_SLOT].ide_channel <= max_ch)) {
+        const int ch = hdd[HDD_FIXED_SLOT].ide_channel;
+
+        loadhd(ide_drives[ch], HDD_FIXED_SLOT, hdd[HDD_FIXED_SLOT].fn);
+        if (ide_drives[ch]->sector_buffer == NULL)
+            ide_drives[ch]->sector_buffer = (uint8_t *) calloc(1, 256 * 512);
+        if (ide_drives[ch]->type == IDE_HDD) {
+            ide_async_read_init(ide_drives[ch]);
+            c++;
+        }
+    }
     for (d = 0; d < HDD_NUM; d++) {
         const int lpt      = ide_lpt_port[board];
         const int is_ide   = lpt ? (hdd[d].bus_type == HDD_BUS_LPT) : (hdd[d].bus_type == HDD_BUS_IDE);
@@ -4007,7 +4061,7 @@ ide_board_setup(const int board)
 
         const int valid_ch = lpt ? (hdd[d].channel == (lpt - 1)) : ((ch >= min_ch) && (ch <= max_ch));
 
-        if (is_ide && valid_ch) {
+        if (is_ide && valid_ch && (ide_drives[ch]->type == IDE_NONE)) {
             ide_log("Found IDE hard disk on channel %i\n", ch);
             loadhd(ide_drives[ch], d, hdd[d].fn);
             if (ide_drives[ch]->sector_buffer == NULL)
@@ -4815,6 +4869,9 @@ ide_plan_card_boards(const device_t *dev, int inst, int boards[2])
 void
 ide_hard_reset(void)
 {
+    /* the machine fills the built-in drive's slot in again if it has one */
+    memset(&hdd[HDD_FIXED_SLOT], 0x00, sizeof(hard_disk_t));
+
     for (int i = 0; i < IDE_BUS_MAX; i++)
         ide_boards[i] = NULL;
 
