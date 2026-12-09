@@ -1169,10 +1169,21 @@ pc110_audio_route(pc110_t *dev)
    bit 6 to clear before each write, but on the real board (VOLTIME) bit 6
    never reads 1, not even right after writing 32 pulses: the pulses take no
    time the CPU can see, so the position moves at once here. */
+static double pc110_vol_gain_now = 22.0 / 63.0;
+
+double
+pc110_audio_gain(void)
+{
+    return pc110_vol_gain_now;
+}
+
 static void
 pc110_vol_apply(pc110_t *dev)
 {
-    dev->vol_gain = dev->vol_pos / 63.0;
+    /* the mixer, the pot's output stage and the speaker amplifier run on
+       +5V_AUDIO / +5V_SW_SWITCHED (sheet 22), off in suspend and power off */
+    dev->vol_gain = (dev->suspended || dev->powered_off) ? 0.0 : (dev->vol_pos / 63.0);
+    pc110_vol_gain_now = dev->vol_gain;
     ess_x488_set_gain(pc110_ess(), dev->vol_gain);
 }
 
@@ -1872,6 +1883,7 @@ pc110_write(uint16_t port, uint8_t val, void *priv)
                        SMM until pc110_resume() */
                     if ((i == 0xff) && (val & 0x80) && in_smm) {
                         dev->suspended = 1;
+                        pc110_vol_apply(dev);
                         pc110_log("PC110: suspend (block 2 FFh=%02X) at %04X:%04X\n", val, CS, cpu_state.pc);
                     }
                     if ((i == 0xb6) && (val & ~old & 0x02))
@@ -2208,6 +2220,7 @@ pc110_resume(pc110_t *dev)
 {
     pc110_log("PC110: resume\n");
     dev->suspended      = 0;
+    pc110_vol_apply(dev);
     dev->resume_pending = 1;
     dev->block2[0xb8] |= 0x08;
     /* The power-management timers and I/O traps do not survive: the resume
@@ -2297,6 +2310,7 @@ pc110_control(const char *name, const char *value)
             dev->suspended   = 0;
             dev->standby     = 0;
             dev->powered_off = 1;
+            pc110_vol_apply(dev);
             cpu_power_off    = 1;
             f65535_set_power(0); /* no power: the panel and the CRT output are dark */
             pc110_log("PC110: power off (switch)\n");

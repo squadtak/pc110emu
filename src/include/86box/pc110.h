@@ -39,6 +39,10 @@ extern int  pc110_pmcu_lcd(uint8_t *ram, int n, uint8_t *lm);
 
 extern int  pc110_mcu_peek(int pmcu, int a);
 
+/* The audio volume after the mixer (DS1669, 0.0-1.0), for sources the
+   machine mixes itself (the KBC buzzer). */
+extern double pc110_audio_gain(void);
+
 /* The battery pack (m_at_pc110_mcu.c): present (-1 = leave), charge level
    in % (-1 = leave). Kept over power cycles. */
 extern void pc110_ui_battery(int present, int level);

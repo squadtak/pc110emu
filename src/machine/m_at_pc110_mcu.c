@@ -38,6 +38,7 @@
 #include <86box/keyboard.h>
 #include <86box/mouse.h>
 #include <86box/plat.h>
+#include <86box/sound.h>
 #include <86box/plat_unused.h>
 #include <86box/machine.h>
 #include "m740_core.h"
@@ -129,6 +130,9 @@ typedef struct pc110_kbc_t {
     double      frac;
     uint32_t    dbg_ticks;
     int         p27_evt; /* slices until the P27 (SCRLKLED#) SMI is delivered */
+    void       *bz_src;   /* the KBC buzzer's sound source */
+    double      bz_phase; /* its square wave, in half periods */
+    double      bz_hz;    /* the tone sounding, 0 = none (for the log) */
 } pc110_kbc_t;
 
 static FILE *mcu_logf = NULL;
@@ -1593,6 +1597,8 @@ pc110_mcu_peek(int pmcu, int a)
     return (pmcu ? pc110_mcu_cur->pmcu.mem : pc110_mcu_cur->kbc.mem)[a];
 }
 
+static void pc110_buzzer_get_buffer(int32_t *buffer, uint16_t len, void *priv);
+
 static void *
 pc110_mcu_init(UNUSED(const device_t *info))
 {
@@ -1768,12 +1774,65 @@ pc110_mcu_init(UNUSED(const device_t *info))
     timer_add(&dev->timer, pc110_mcu_tick, dev, 0);
     timer_on_auto(&dev->timer, SLICE_US);
 
+    dev->bz_src = sound_source_add_stream(I_MUSIC, pc110_buzzer_get_buffer, dev);
+
     return dev;
+}
+
+/* ---- the KBC's buzzer --------------------------------------------------------
+   KB_SPKR_PUSH = KBC pin 58, P61/CNTR0 (schematic sheet 22). The firmware
+   sets P61 to output and Timer X to pulse output mode at reset (table
+   E566h: P6 = 02h, P6D = 02h, TM (23h) = 0Dh: pulse output, CNTR0 starts
+   low, count stopped; prescaler X = 04h). Its sound player (Timer 1
+   interrupt C0DBh, about every 4.2 ms) writes the note to Timer X (25h)
+   and clears TM bit 3 to sound it, sets bit 3 to stop. In pulse output
+   mode CNTR0 inverts at every Timer X underflow (M38813 datasheet,
+   "Timer X"), so the tone is f(XIN)/16 / (prescaler X + 1) / (Timer X +
+   1) / 2: the volume keys' beep (sequence C1A9h, 3Dh for 119 ticks) is
+   403 Hz for 0.5 s. On the board KB_SPKR_PUSH joins the PC speaker (SPKR)
+   and the PC card's speaker at Q6's base (10k each, ORed); Q6 drives the
+   mixer through C25 (AC coupled) and the volume pot. Here: a square wave
+   of the PC speaker's size (0/1400h), through the same volume. A stopped
+   timer leaves the pin still: nothing passes C25. */
+static void
+pc110_buzzer_get_buffer(int32_t *buffer, uint16_t len, void *priv)
+{
+    pc110_kbc_t       *dev = (pc110_kbc_t *) priv;
+    const pc110_mcu_t *m   = &dev->kbc;
+    const uint8_t      tm  = m->mem[0x23];
+    double             hz;
+    double             step;
+    const double       gain = pc110_audio_gain();
+
+    if (!m->present || ((tm & 0x0b) != 0x01) || !(m->mem[0x0d] & 0x02))
+        hz = 0.0;
+    else
+        hz = 4000000.0 / 16.0 / (m->mem[0x24] + 1) / (m->mem[0x25] + 1) / 2.0;
+    if (hz != dev->bz_hz) {
+        mcu_log("KBC buzzer: %.0f Hz\n", hz);
+        dev->bz_hz = hz;
+    }
+    if (hz == 0.0)
+        return;
+    step = 2.0 * hz / (double) MUSIC_FREQ; /* half periods per sample */
+    for (uint16_t c = 0; c < len * 2; c += 2) {
+        const int32_t val = (int32_t) (((((long) dev->bz_phase) & 1) ? 0x1400 : 0) * gain);
+
+        buffer[c] += val;
+        buffer[c + 1] += val;
+        dev->bz_phase += step;
+        if (dev->bz_phase >= 65536.0)
+            dev->bz_phase -= 65536.0;
+    }
 }
 
 static void
 pc110_mcu_close(void *priv)
 {
+    pc110_kbc_t *dev = (pc110_kbc_t *) priv;
+
+    if (dev->bz_src)
+        sound_source_remove(dev->bz_src);
     if (pc110_mcu_cur == priv)
         pc110_mcu_cur = NULL;
     for (int i = 0; i < pmcu_trace_n; i++)
