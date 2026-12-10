@@ -1572,16 +1572,28 @@ pc110_mcu_reset_dev(void *priv)
      UART commands 'a' and 'b' change them, E0AFh); from $EE = 9Fh up the
      fast charge is left to type 8 packs; not while the system runs unless
      $C1 bit 4, C9CDh).
+   - The currents read 16 mA a step: R26 || R27 (50 mohm) and amplifiers of
+     gain 20 (U100C/D) give 1 V/A, against VREF = 4.096 V (PSU sheet 4).
+     The count (C2C8h) takes 16 x the mean of 1024 samples (AN0) off a
+     16-bit counter each second and drops $6E by 1% each time it runs out,
+     refilled from C329h (41000 for type 8): 100% = 4.1 million = 4100 A s
+     = 1.14 Ah, the 1200 mAh pack less a margin.
    The pack is modelled as a charge level (%), charged while P20 or P21 is
-   driven high and AC is there, run down on battery (rates not measured:
-   about 2 h to charge on P20, 3 h to run down; P21 taken as a tenth of
-   the P20 rate). Its voltage is the type 8 curve at the level plus the
+   driven high and AC is there, run down on battery, at the currents below
+   (fixed guesses) against the firmware's 4100 A s, so that its level
+   keeps pace with the firmware's count: 2.5 h to run down at 448 mA,
+   about 1.1 h to charge on P20 at 1.02 A, 8.9 h on P21 at 128 mA. Its voltage is the type 8 curve at the level plus the
    allowance the firmware expects ($FB taken as 0), so the firmware's own
-   model is met (the real pack's curve was never measured). The currents
-   are fixed guesses. It is the outside world: kept over power cycles
+   model is met (the real pack's curve was never measured). It is the outside world: kept over power cycles
    (static), set by the panel window and "machine battery|charge". */
 static int    pc110_bat_present = 1;
 static double pc110_bat_level   = 80.0; /* % */
+
+#define PC110_BAT_AS    4100.0 /* the firmware's full pack, A s */
+#define PC110_BAT_A     0.016  /* amperes per A/D step */
+#define PC110_DISCHG    0x1c   /* 448 mA while running on the battery */
+#define PC110_CHG_FAST  0x40   /* 1.02 A on P20 */
+#define PC110_CHG_SLOW  0x08   /* 128 mA on P21 */
 
 /* the type 8 table (power.BIN CF2Ah): voltage at each capacity */
 static const uint8_t pc110_bat_v[]   = { 0x78, 0x83, 0x8c, 0x8e, 0x90, 0x92, 0x94, 0x95, 0x97, 0x99, 0x9c, 0x9f, 0xa2 };
@@ -1643,9 +1655,9 @@ pc110_bat_tick(double dt)
         return;
     if (pc110_ac_present()) {
         if (chg)
-            pc110_bat_level += dt * 100.0 / (2.0 * 3600.0) / ((chg == 2) ? 1.0 : 10.0);
+            pc110_bat_level += dt * 100.0 * ((chg == 2) ? PC110_CHG_FAST : PC110_CHG_SLOW) * PC110_BAT_A / PC110_BAT_AS;
     } else
-        pc110_bat_level -= dt * 100.0 / (3.0 * 3600.0);
+        pc110_bat_level -= dt * 100.0 * PC110_DISCHG * PC110_BAT_A / PC110_BAT_AS;
     if (pc110_bat_level > 100.0)
         pc110_bat_level = 100.0;
     if (pc110_bat_level < 0.0)
@@ -1662,17 +1674,15 @@ pc110_bat_adc(int ch)
 
     switch (ch) {
         case 0: /* discharge current */
-            /* 1Ch: the firmware's own count (D6AAh) then runs a full pack
-               down in about 3 h, as the model does (30h gave 1.7 h) */
-            return (pc110_bat_present && !ac) ? 0x1c : PC110_ADC_ZERO;
+            return (pc110_bat_present && !ac) ? PC110_DISCHG : PC110_ADC_ZERO;
         case 1: /* charge current */
             if (pc110_bat_level >= 100.0)
                 return PC110_ADC_ZERO;
             switch (pc110_bat_charger()) {
                 case 2:
-                    return 0x40;
+                    return PC110_CHG_FAST;
                 case 1:
-                    return 0x08;
+                    return PC110_CHG_SLOW;
                 default:
                     return PC110_ADC_ZERO;
             }
