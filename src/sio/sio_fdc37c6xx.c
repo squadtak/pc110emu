@@ -38,6 +38,7 @@ typedef struct fdc37c6xx_t {
     uint8_t   tries;
     uint8_t   has_ide;
     uint8_t   pintr2_irq; /* IRQ the board wires PINTR2 to, 0 = not wired */
+    uint8_t   rev_ir;     /* FDC37C665IR: CRE (chip revision) = 82h */
     uint8_t   regs[16];
     int       cur_reg;
     int       com3_addr;
@@ -353,7 +354,9 @@ fdc37c6xx_reset(fdc37c6xx_t *dev)
     if (dev->chip_id >= 0x63) {
         dev->regs[0x6] = 0xff;
         dev->regs[0xd] = dev->chip_id;
-        if (dev->chip_id >= 0x65)
+        if (dev->rev_ir)
+            dev->regs[0xe] = 0x82;
+        else if (dev->chip_id >= 0x65)
             dev->regs[0xe] = 0x02;
         else
             dev->regs[0xe] = 0x01;
@@ -397,8 +400,9 @@ fdc37c6xx_init(const device_t *info)
        select), bits 7-2 are tri-stated (FDC37C665IR data sheet, "Normal
        Floppy Mode"): the board says how its bus reads them. Without it
        the TDR keeps reading 20h as before. */
-    if (info->local & FDC37C6XX_TDR_FLOAT_LOW)
-        fdc_set_tdr_float(dev->fdc, 0x00);
+    if (info->local & FDC37C6XX_TDR_PC110)
+        fdc_set_tdr_float(dev->fdc, 0xf0, 0x80);
+    dev->rev_ir = !!(info->local & FDC37C6XX_665IR);
     dev->has_ide = (info->local >> 8) & 0xff;
     dev->pintr2_irq = (info->local >> 16) & 0x0f;
 

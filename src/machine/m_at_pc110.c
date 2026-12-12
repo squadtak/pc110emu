@@ -3264,13 +3264,17 @@ machine_at_pc110_init(const machine_t *model)
        when the parallel setting (virtual register A2h bits 6-4) is 6
        (3800:60CD); otherwise CR3 = 64h and the interrupt is IRQ7.
        CR3 = 64h is the normal floppy mode, where the TDR (3F3h) drives
-       only bits 1-0. The BIOS reads bit 5 as "5.25-inch drive"
-       (F000:CA23, CMOS 10h type 2 instead of 4 at F000:50F0; INT 13h
-       AH=08h then reports no drive type and Windows 95's HSFLOP fails,
-       Code 10), so on the board the undriven bits must read 0 for the
-       dock's 3.5-inch drive. ASSUMED from the BIOS, not yet measured
-       (TDRCHK). */
-    device_add_params(&fdc37c6xx_device, (void *) (FDC37C665 | FDC37C6XX_IDE_PRI | FDC37C6XX_PINTR2(5) | FDC37C6XX_TDR_FLOAT_LOW));
+       only bits 1-0. Measured on the real PC110 (TDRCFG/TDRBUS, CR3 =
+       64h, CR6 = FFh, CR7 = 00h): 3F3h reads 80h while DOR motor 0 is on
+       and drive 0 or 1 is selected, F0h otherwise (motor off, or drive
+       2/3), steady over time and whatever port was read before it.
+       POST reads bit 5 while it detects drive 0 with the motor on
+       (F000:CA23 -> EBDA E7h bit 0, F000:CD9A): 80h gives E7h = 10h and
+       CMOS 10h = 40h as on the real machine. 86Box's 20h made it type 2
+       (5.25-inch, F000:50F0), for which INT 13h AH=08h reports no drive
+       type and Windows 95's HSFLOP failed (Code 10). CRE (chip
+       revision) reads 82h, as the FDC37C665IR data sheet says. */
+    device_add_params(&fdc37c6xx_device, (void *) (FDC37C665 | FDC37C6XX_IDE_PRI | FDC37C6XX_PINTR2(5) | FDC37C6XX_TDR_PC110 | FDC37C6XX_665IR));
     /* Internal modem on UART 1 (a minimal Hayes AT responder) */
     device_add(&pc110_modem_device);
 

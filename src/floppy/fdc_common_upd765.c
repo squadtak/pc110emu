@@ -581,10 +581,11 @@ fdc_update_rwc(fdc_t *fdc, int drive, int rwc)
 }
 
 void
-fdc_set_tdr_float(fdc_t *fdc, uint8_t mask)
+fdc_set_tdr_float(fdc_t *fdc, uint8_t idle, uint8_t run)
 {
-    fdc->tdr_open  = 1;
-    fdc->tdr_float = mask & 0xfc;
+    fdc->tdr_open      = 1;
+    fdc->tdr_float     = idle & 0xfc;
+    fdc->tdr_float_run = run & 0xfc;
 }
 
 uint8_t
@@ -2096,7 +2097,8 @@ fdc_read(uint16_t addr, void *priv)
                 }
                 /* PS/55 POST throws an error and halt if ret = 1 or 2, somehow. */
                 else if (!fdc->enh_mode)
-                    ret = fdc->tdr_open ? (fdc->tdr_float | fdc->tdr_tape) : 0x20;
+                    ret = fdc->tdr_open ? ((((fdc->dor & 0x10) && !(fdc->dor & 0x02)) ?
+                                            fdc->tdr_float_run : fdc->tdr_float) | fdc->tdr_tape) : 0x20;
                 else if (fdc->flags & FDC_FLAG_SMC661)
                     ret = (fdc->densel_force << 3) | ((!!fdc->swap) << 5) |
                           (fdc->media_id << 6);

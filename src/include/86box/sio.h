@@ -58,8 +58,11 @@ extern const device_t pc87310_device;
 /* FDC37C665IR: the board wires the DRV2/nADRx/PINTR2 pin to this IRQ */
 #define FDC37C6XX_PINTR2(irq) ((irq) << 16)
 /* In the normal floppy mode the TDR (3F3h) bits 7-2 the chip leaves
-   undriven read 0 on this board */
-#define FDC37C6XX_TDR_FLOAT_LOW 0x100000
+   undriven read as measured on the IBM PC110: F0h, but 80h while motor 0
+   is on and drive 0 or 1 is selected */
+#define FDC37C6XX_TDR_PC110 0x100000
+/* FDC37C665IR: chip revision CRE = 82h (data sheet, measured on the PC110) */
+#define FDC37C6XX_665IR 0x200000
 
 extern const device_t fdc37c6xx_device;
 

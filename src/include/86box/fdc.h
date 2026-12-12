@@ -164,6 +164,7 @@ typedef struct fdc_t {
     uint8_t tdr_tape;  /* TDR bits 1-0 (tape select), as written */
     uint8_t tdr_open;  /* the TDR drives only bits 1-0 outside the enhanced mode */
     uint8_t tdr_float; /* ... and bits 7-2 then read as this (the board's bus) */
+    uint8_t tdr_float_run; /* ... or this while motor 0 is on and nDS0/nDS1 is active */
     uint8_t bus;
 
     uint8_t find_index;
@@ -227,7 +228,7 @@ extern void    fdc_set_media_id(fdc_t *fdc, int id, int set);
 
 /* A few functions to communicate between Super I/O chips and the FDC. */
 extern void    fdc_update_enh_mode(fdc_t *fdc, int enh_mode);
-extern void    fdc_set_tdr_float(fdc_t *fdc, uint8_t mask);
+extern void    fdc_set_tdr_float(fdc_t *fdc, uint8_t idle, uint8_t run);
 extern int     fdc_get_rwc(fdc_t *fdc, int drive);
 extern void    fdc_update_rwc(fdc_t *fdc, int drive, int rwc);
 extern int     fdc_get_boot_drive(fdc_t *fdc);
