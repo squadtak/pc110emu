@@ -75,12 +75,13 @@ typedef struct f65535_t {
     uint32_t fp_geo;          /* panel geometry fp_buf was laid out for */
     uint32_t *fp_buf;         /* the panel frame, F65535_FP_MAXW x F65535_FP_MAXH */
 
-    mem_mapping_t linear_mapping; /* XR0B bit 4 */
+    mem_mapping_t linear_mapping[3]; /* XR0B bit 4: the window at A25-A24 = 01, 10, 11 (or 00) */
     mem_mapping_t dual_mapping; /* XR0B bit 1: the window with two maps */
     int           dual;
     uint32_t      dual_bank[2], dual_half;
-    uint32_t      lin_base;       /* window claimed through f65535_ldev_hook */
+    uint32_t      lin_base;       /* first window claimed through f65535_ldev_hook */
     uint32_t      lin_size;
+    int           lin_count;      /* how many windows (16 MB apart) */
 
     double vclk2;   /* CLK2, the VCLK VCO output (Hz) */
     double mclk;    /* the MCLK VCO output (Hz) */
@@ -816,8 +817,12 @@ f65535_xr_wmask(uint8_t idx)
      bit 5 = 0) / 1 MB window. The video BIOS modes 20h, 22h and 30h are
      linear (XR08 = C000:01CBh << 3 = 60h, 12 MB). ADDHI comes from BOWMAN
      (pin 87, schematic): A24 | A25, i.e. "at or above 16 MB" (rampatch's
-     VGACHK on the real board); only the first window (16 MB + A23-A20) is
-     mapped. The original BIOS does not use linear addressing.
+     VGACHK on the real board). With XR08 bit 7 set the window therefore
+     answers at 16, 32 and 48 MB + A23-A20 (all three seen on the real
+     board, rampatch NOTES); the video BIOS of the "vb47" BIOS reports 47 MB
+     (AX=5F10h BX=02F0h) and the Windows 95 C&T driver draws there. With
+     bit 7 clear only A25-A24 = 00 matches. The original BIOS does not use
+     linear addressing.
    - XR0C bits 1-0: start address bits 17-16. XR04 bit 2: CRTC address
      counter bits 16-17 (else the display wraps at 256 KB).
    - XR16/XR17: bit 10 of the vertical timings, bit 8 of the horizontal
@@ -875,26 +880,35 @@ f65535_recalc_mapping(f65535_t *f65535)
     }
 
     if (xr0b & 0x10) {
-        uint32_t base = ((f65535->xr[0x08] & 0x78) << 17) | ((f65535->xr[0x08] & 0x80) ? 0x1000000 : 0);
-        uint32_t size = (xr0b & 0x20) ? 0x100000 : 0x80000;
+        uint32_t base  = ((f65535->xr[0x08] & 0x78) << 17) | ((f65535->xr[0x08] & 0x80) ? 0x1000000 : 0);
+        uint32_t size  = (xr0b & 0x20) ? 0x100000 : 0x80000;
+        int      count = (f65535->xr[0x08] & 0x80) ? 3 : 1; /* ADDHI = A24 | A25 */
 
-        if ((base != f65535->lin_base) || (size != f65535->lin_size)) {
-            if (f65535->lin_size && f65535_ldev_hook)
-                f65535_ldev_hook(f65535->lin_base, f65535->lin_size, 0);
-            f65535->lin_base = base;
-            f65535->lin_size = size;
-            if (f65535_ldev_hook)
-                f65535_ldev_hook(base, size, 1);
+        if ((base != f65535->lin_base) || (size != f65535->lin_size) || (count != f65535->lin_count)) {
+            for (int i = 0; f65535_ldev_hook && (i < f65535->lin_count); i++)
+                f65535_ldev_hook(f65535->lin_base + (i << 24), f65535->lin_size, 0);
+            f65535->lin_base  = base;
+            f65535->lin_size  = size;
+            f65535->lin_count = count;
+            for (int i = 0; f65535_ldev_hook && (i < count); i++)
+                f65535_ldev_hook(base + (i << 24), size, 1);
         }
-        mem_mapping_set_addr(&f65535->linear_mapping, base, size);
+        for (int i = 0; i < 3; i++) {
+            if (i < count)
+                mem_mapping_set_addr(&f65535->linear_mapping[i], base + (i << 24), size);
+            else
+                mem_mapping_disable(&f65535->linear_mapping[i]);
+        }
         /* "1 Linear Addressing Enabled" replaces "0 Standard VGA (A0000 -
            BFFFF) memory space decoded" */
         mem_mapping_disable(&svga->mapping);
     } else {
-        mem_mapping_disable(&f65535->linear_mapping);
-        if (f65535->lin_size && f65535_ldev_hook)
-            f65535_ldev_hook(f65535->lin_base, f65535->lin_size, 0);
+        for (int i = 0; i < 3; i++)
+            mem_mapping_disable(&f65535->linear_mapping[i]);
+        for (int i = 0; f65535_ldev_hook && (i < f65535->lin_count); i++)
+            f65535_ldev_hook(f65535->lin_base + (i << 24), f65535->lin_size, 0);
         f65535->lin_base = f65535->lin_size = 0;
+        f65535->lin_count = 0;
         mem_mapping_disable(&f65535->dual_mapping);
         switch (svga->gdcreg[6] & 0x0c) {
             case 0x00:
@@ -1446,11 +1460,13 @@ f65535_init(const device_t *info)
 
     io_sethandler(0x03a0, 0x0040, f65535_in, NULL, NULL, f65535_out, NULL, NULL, f65535);
 
-    mem_mapping_add(&f65535->linear_mapping, 0, 0,
-                    svga_readb_linear, svga_readw_linear, svga_readl_linear,
-                    svga_writeb_linear, svga_writew_linear, svga_writel_linear,
-                    NULL, MEM_MAPPING_EXTERNAL, &f65535->svga);
-    mem_mapping_disable(&f65535->linear_mapping);
+    for (int i = 0; i < 3; i++) {
+        mem_mapping_add(&f65535->linear_mapping[i], 0, 0,
+                        svga_readb_linear, svga_readw_linear, svga_readl_linear,
+                        svga_writeb_linear, svga_writew_linear, svga_writel_linear,
+                        NULL, MEM_MAPPING_EXTERNAL, &f65535->svga);
+        mem_mapping_disable(&f65535->linear_mapping[i]);
+    }
     mem_mapping_add(&f65535->dual_mapping, 0xa0000, 0x20000,
                     f65535_dual_readb, f65535_dual_readw, f65535_dual_readl,
                     f65535_dual_writeb, f65535_dual_writew, f65535_dual_writel,
