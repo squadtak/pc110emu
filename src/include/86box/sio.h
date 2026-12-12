@@ -57,6 +57,9 @@ extern const device_t pc87310_device;
 #define CT721                0x00800
 /* FDC37C665IR: the board wires the DRV2/nADRx/PINTR2 pin to this IRQ */
 #define FDC37C6XX_PINTR2(irq) ((irq) << 16)
+/* In the normal floppy mode the TDR (3F3h) bits 7-2 the chip leaves
+   undriven read 0 on this board */
+#define FDC37C6XX_TDR_FLOAT_LOW 0x100000
 
 extern const device_t fdc37c6xx_device;
 

@@ -3262,8 +3262,15 @@ machine_at_pc110_init(const machine_t *model)
     /* Its DRV2/nADRx/PINTR2 pin goes to IRQ5 (sheet 20): with CR3 bits 7
        and 2 set the parallel port's interrupt is IRQ5. The SMM sets bit 7
        when the parallel setting (virtual register A2h bits 6-4) is 6
-       (3800:60CD); otherwise CR3 = 64h and the interrupt is IRQ7. */
-    device_add_params(&fdc37c6xx_device, (void *) (FDC37C665 | FDC37C6XX_IDE_PRI | FDC37C6XX_PINTR2(5)));
+       (3800:60CD); otherwise CR3 = 64h and the interrupt is IRQ7.
+       CR3 = 64h is the normal floppy mode, where the TDR (3F3h) drives
+       only bits 1-0. The BIOS reads bit 5 as "5.25-inch drive"
+       (F000:CA23, CMOS 10h type 2 instead of 4 at F000:50F0; INT 13h
+       AH=08h then reports no drive type and Windows 95's HSFLOP fails,
+       Code 10), so on the board the undriven bits must read 0 for the
+       dock's 3.5-inch drive. ASSUMED from the BIOS, not yet measured
+       (TDRCHK). */
+    device_add_params(&fdc37c6xx_device, (void *) (FDC37C665 | FDC37C6XX_IDE_PRI | FDC37C6XX_PINTR2(5) | FDC37C6XX_TDR_FLOAT_LOW));
     /* Internal modem on UART 1 (a minimal Hayes AT responder) */
     device_add(&pc110_modem_device);
 

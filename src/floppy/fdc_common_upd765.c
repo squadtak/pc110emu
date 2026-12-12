@@ -580,6 +580,13 @@ fdc_update_rwc(fdc_t *fdc, int drive, int rwc)
     fdc_rate(fdc, drive);
 }
 
+void
+fdc_set_tdr_float(fdc_t *fdc, uint8_t mask)
+{
+    fdc->tdr_open  = 1;
+    fdc->tdr_float = mask & 0xfc;
+}
+
 uint8_t
 fdc_get_media_id(fdc_t *fdc, int id)
 {
@@ -1244,6 +1251,7 @@ fdc_write(uint16_t addr, uint8_t val, void *priv)
                 fdc->dor = val;
                 return;
             case 3: /* TDR */
+                fdc->tdr_tape = val & 0x03;
                 if (fdc->enh_mode) {
                     if (fdc->flags & FDC_FLAG_SMC661) {
                         fdc_set_swap(fdc, !!(val & 0x20));
@@ -2088,7 +2096,7 @@ fdc_read(uint16_t addr, void *priv)
                 }
                 /* PS/55 POST throws an error and halt if ret = 1 or 2, somehow. */
                 else if (!fdc->enh_mode)
-                    ret = 0x20;
+                    ret = fdc->tdr_open ? (fdc->tdr_float | fdc->tdr_tape) : 0x20;
                 else if (fdc->flags & FDC_FLAG_SMC661)
                     ret = (fdc->densel_force << 3) | ((!!fdc->swap) << 5) |
                           (fdc->media_id << 6);
