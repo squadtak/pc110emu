@@ -3073,6 +3073,19 @@ pc110_flash_disk(void)
     hd->identify    = pc110_flash_identify;
 }
 
+/* 3F7h bits 6-0. The FDC37C665 drives only bit 7 (DSKCHG, on its IDED7
+   pin); the rest is the IDE drive's Drive Address register, read through
+   the buffer that nIDEENLO opens. Measured on the real PC110 (DIRCHK):
+   7Fh while 1F6h selects the SanDisk master (A0h and AFh alike: it does
+   not show the head), 00h while it selects the absent slave (B0h), with
+   the floppy motor on or off and any drive select. A drive attached as
+   the slave is taken to read as 7Fh, as 86Box gives any drive. */
+static uint8_t
+pc110_dir_ide(UNUSED(void *priv))
+{
+    return (ide_selected_present(0) == 0) ? 0x00 : 0x7f;
+}
+
 static void
 pc110_cmos_defaults(nvr_t *nvr)
 {
@@ -3275,6 +3288,8 @@ machine_at_pc110_init(const machine_t *model)
        type and Windows 95's HSFLOP failed (Code 10). CRE (chip
        revision) reads 82h, as the FDC37C665IR data sheet says. */
     device_add_params(&fdc37c6xx_device, (void *) (FDC37C665 | FDC37C6XX_IDE_PRI | FDC37C6XX_PINTR2(5) | FDC37C6XX_TDR_PC110 | FDC37C6XX_665IR));
+    if (device_get_priv(&fdc_at_smc_device) != NULL)
+        fdc_set_dir_low((fdc_t *) device_get_priv(&fdc_at_smc_device), pc110_dir_ide, NULL);
     /* Internal modem on UART 1 (a minimal Hayes AT responder) */
     device_add(&pc110_modem_device);
 

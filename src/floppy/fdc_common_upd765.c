@@ -588,6 +588,15 @@ fdc_set_tdr_float(fdc_t *fdc, uint8_t idle, uint8_t run)
     fdc->tdr_float_run = run & 0xfc;
 }
 
+/* DIR (3F7h) bits 6-0 that another device puts on the bus, as on a super
+   I/O that drives only bit 7 and leaves the rest to the IDE drive. */
+void
+fdc_set_dir_low(fdc_t *fdc, uint8_t (*get)(void *priv), void *priv)
+{
+    fdc->dir_low      = get;
+    fdc->dir_low_priv = priv;
+}
+
 uint8_t
 fdc_get_media_id(fdc_t *fdc, int id)
 {
@@ -2230,7 +2239,9 @@ fdc_read(uint16_t addr, void *priv)
                     if (fdc->flags & FDC_FLAG_TOSHIBA) {
                         ret |= (3 << 5);
                         ret |= 0x01;
-                    } else
+                    } else if (fdc->dir_low)
+                        ret |= fdc->dir_low(fdc->dir_low_priv) & 0x7F;
+                    else
                         ret |= 0x7F;
                 }
 
