@@ -1522,7 +1522,7 @@ sb_get_buffer_ess488(int32_t *buffer, uint16_t len, void *priv)
         double out_r = 0.0;
 
         if (ess->dsp.sb_speaker)
-            out_l = out_r += (low_fir_sb16(1, (double) ess->dsp.buffer[c]) * ess->dsp.es488_voice) / 3.0;
+            out_l = out_r += low_fir_sb16(1, (double) ess->dsp.buffer[c]) * ess->dsp.es488_voice * ess->x488_dac;
 
         buffer[c] += (int32_t) (out_l * ess->x488_gain);
         buffer[c + 1] += (int32_t) (out_r * ess->x488_gain);
@@ -1543,7 +1543,7 @@ sb_get_music_buffer_ess488(int32_t *buffer, uint16_t len, void *priv)
         double out_l = 0.0;
         double out_r = 0.0;
 
-        const double out_mono = ((double) opl_buf[c]) * 0.7171630859375 * ess->x488_gain;
+        const double out_mono = ((double) opl_buf[c]) * ess->x488_fm * ess->x488_gain;
 
         out_l += out_mono;
         out_r += out_mono;
@@ -6494,6 +6494,20 @@ ess_x488_set_gain(void *priv, double gain)
         ess->x488_gain = gain;
 }
 
+/* How loud the chip's own output and the OPL's DAC come out of the board,
+   each at full scale, as a fraction of 86Box's full scale: set by the
+   board's mixer resistors and the source voltages. */
+void
+ess_x488_set_levels(void *priv, double dac, double fm)
+{
+    sb_t *ess = (sb_t *) priv;
+
+    if (ess) {
+        ess->x488_dac = dac;
+        ess->x488_fm  = fm;
+    }
+}
+
 /* The OPL's IC# (a board whose OPL has its own reset): its registers
    cleared, the ES488 itself untouched. */
 void
@@ -6531,6 +6545,8 @@ ess_x488_init(UNUSED(const device_t *info))
     /* DSP I/O handler is activated in sb_dsp_setaddr */
     ess->x488_addr = addr;
     ess->x488_gain = 1.0;
+    ess->x488_dac  = 1.0 / 3.0;
+    ess->x488_fm   = 0.7171630859375;
     ess_x488_io(ess, 1);
     if (ess->dsp.sb_subtype == SB_SUBTYPE_ESS_ES1488) {
         ess->mixer_enabled = 1;

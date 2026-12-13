@@ -280,6 +280,8 @@ typedef struct sb_t {
     uint16_t x488_addr;
     uint8_t  x488_off;
     double   x488_gain; /* the board's analog volume after the chip (1.0 = none) */
+    double   x488_dac;  /* DSP output at full scale -> board output (86Box: 1/3) */
+    double   x488_fm;   /* OPL DAC at full scale -> board output (86Box: 0.717) */
 } sb_t;
 
 typedef struct goldfinch_t {
@@ -305,6 +307,7 @@ extern void    sb_ess_mixer_reset(sb_t *sb);
 extern void    ess_x488_set_bus(void *priv, int on);
 extern void    ess_x488_opl_reset(void *priv);
 extern void    ess_x488_set_gain(void *priv, double gain);
+extern void    ess_x488_set_levels(void *priv, double dac, double fm);
 
 extern void sb_get_buffer_sbpro(int32_t *buffer, uint16_t len, void *priv);
 extern void sb_put_buffer_sbpro(int16_t *buffer, int len, void *priv);

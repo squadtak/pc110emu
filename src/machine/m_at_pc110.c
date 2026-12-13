@@ -1172,6 +1172,22 @@ pc110_audio_route(pc110_t *dev)
    time the CPU can see, so the position moves at once here. */
 static double pc110_vol_gain_now = 22.0 / 63.0;
 
+/* The levels into the pot (sheets 21-22), with 86Box's full scale taken as
+   the headphone amplifier's full swing: U47A runs on +5V_AUDIO alone,
+   biased at 2.5 V, so +-2.5 V, after its gain of 2 (1 + R227/R220,
+   10k/10k). The mixer U47B is an inverting summer with R25 = 1k.
+   - ES488: AOUT swings 0.5 V to VDDA - 1.0 V at full scale (ES688 data
+     sheet; VDDA = 5 V), +-1.75 V, through R34 = 1k: x1. With the wave
+     volume (DFh) at 0Fh: 1.75 * 2 / 2.5 = 1.4.
+   - YM3812: the YM3014B-F DAC swings +-VDD/4 at full scale (AVCC_OPL =
+     +5V_SW_SWITCHED through R256 = 100R), +-1.25 V, buffered by U11B (x1)
+     and summed through R26 = 2.2k: x0.4545. 1.25 * (1k / 2.2k) * 2 / 2.5.
+   So the ES488 at full scale is 9.8 dB above the OPL at full scale. The
+   speaker amplifier (LM4861, 2 * R121/R24 = 42.6) is not modelled: it
+   takes the same signal far past its rails. */
+#define PC110_ESS_LEVEL (1.75 * 2.0 / 2.5)
+#define PC110_OPL_LEVEL (1.25 * (1.0 / 2.2) * 2.0 / 2.5)
+
 double
 pc110_audio_gain(void)
 {
@@ -2820,6 +2836,7 @@ pc110_init(UNUSED(const device_t *info))
     timer_add(&dev->apwr_warn, pc110_apwr_warn, dev, 0);
     /* DS1669: non-volatile; start where the BIOS default level 4 puts it */
     dev->vol_pos = 22;
+    ess_x488_set_levels(pc110_ess(), PC110_ESS_LEVEL, PC110_OPL_LEVEL);
     pc110_vol_apply(dev);
     sound_set_pc_speaker_filter(pc110_vol_filter_spk, dev);
     pc110_stat_start(dev); /* B6h bit 1 is set from power-on */
