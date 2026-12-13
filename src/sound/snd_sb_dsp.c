@@ -2851,6 +2851,14 @@ sb_dsp_init(sb_dsp_t *dsp, int type, int subtype, void *parent)
 
     sb_doreset(dsp);
 
+    /* ES488 wave volume (DEh/DFh) at power-on: 08h, read on a real IBM
+       PC110 in DOS (SNDVOL) after its BIOS has reset the DSP, where the
+       BIOS sends no DFh. Left as is by a DSP reset (226h). */
+    if (IS_ESS(dsp) && (dsp->sb_subtype == SB_SUBTYPE_ESS_ES488)) {
+        dsp->es488_voice_reg = 0x08;
+        dsp->es488_voice     = es488_att_2dbstep_4bits[0x08] / 32767.0;
+    }
+
     timer_add(&dsp->output_timer, pollsb, dsp, 0);
     timer_add(&dsp->input_timer, sb_poll_i, dsp, 0);
     timer_add(&dsp->wb_timer, NULL, dsp, 0);
