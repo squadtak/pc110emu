@@ -1181,12 +1181,15 @@ static double pc110_vol_gain_now = 22.0 / 63.0;
      volume (DFh) at 0Fh: 1.75 * 2 / 2.5 = 1.4.
    - YM3812: the YM3014B-F DAC swings +-VDD/4 at full scale (AVCC_OPL =
      +5V_SW_SWITCHED through R256 = 100R), +-1.25 V, buffered by U11B (x1)
-     and summed through R26 = 2.2k: x0.4545. 1.25 * (1k / 2.2k) * 2 / 2.5.
+     and summed through R26 = 2.2k: x0.4545. 1.25 * (1k / 2.2k) * 2 / 2.5
+     for the full 16-bit data the YM3812 sends the DAC; 86Box's OPL2
+     cores (nuked and ymfm alike) hand over that data halved, hence the
+     extra 2.
    So the ES488 at full scale is 9.8 dB above the OPL at full scale. The
    speaker amplifier (LM4861, 2 * R121/R24 = 42.6) is not modelled: it
    takes the same signal far past its rails. */
 #define PC110_ESS_LEVEL (1.75 * 2.0 / 2.5)
-#define PC110_OPL_LEVEL (1.25 * (1.0 / 2.2) * 2.0 / 2.5)
+#define PC110_OPL_LEVEL (1.25 * (1.0 / 2.2) * 2.0 / 2.5 * 2.0)
 
 double
 pc110_audio_gain(void)
