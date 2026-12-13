@@ -196,7 +196,6 @@ enum {
 extern int ide_turbo;
 
 extern void ide_turbo_update(void);
-extern int    ide_selected_present(int board);
 
 #ifdef SCSI_DEVICE_H
 extern ide_t *ide_get_drive(int ch);

@@ -1955,23 +1955,6 @@ ide_write_data(ide_t *ide, uint16_t val)
         ide_write_data_width(ide, val, 2);
 }
 
-/* Whether the drive the board's DEV bit (1F6h bit 4) selects is there;
-   -1 if the board does not exist. */
-int
-ide_selected_present(int board)
-{
-    const ide_board_t *dev;
-    const ide_t       *ide;
-
-    if ((board < 0) || (board >= IDE_BUS_MAX) || (ide_boards[board] == NULL))
-        return -1;
-
-    dev = ide_boards[board];
-    ide = dev->ide[dev->cur_dev & 1];
-
-    return (ide != NULL) && (ide->type != IDE_NONE) && !(ide->type & IDE_SHADOW);
-}
-
 static ide_t *
 ide_get_current_device(void *priv)
 {
