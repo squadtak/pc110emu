@@ -1842,6 +1842,10 @@ pc110_mcu_init(UNUSED(const device_t *info))
                command byte (set bit 5) cleared XLAT and the IRQ1 enable. */
             { 0xd180, { 0x60, 0xb0, 0x02, 0x69, 0x60 }, 5, 0x40 },        /* CMP #40h */
             { 0xd250, { 0x00, 0x29, 0x20, 0x0f, 0xc2 }, 5, 0xaf },       /* SEB 5,$29 (cf. DB67h) */
+            /* keyboard command FDh (set 3, make-only keys): like FBh (D6CAh)
+               and FCh (D6E5h) "LDM #lo,$60 / LDM #hi,$61 / LDY #cmd / BRA";
+               as dumped "SEC / ASL A / RTS" fell out of the jump table */
+            { 0xd700, { 0x38, 0x0a, 0x60, 0x3c, 0xd7, 0x61, 0xa0 }, 7, 0x3c }, /* LDM #0Ah,$60 */
             { 0xd770, { 0x00, 0x81, 0xce, 0xa0, 0xff }, 5, 0x20 },       /* JSR $CE81 */
             { 0xd840, { 0x00, 0xef, 0x60, 0x3c, 0xd6, 0x61 }, 6, 0x3c }, /* LDM #EFh,$60 */
             { 0xda00, { 0x00, 0x67, 0x01, 0x8b }, 4, 0xd7 },             /* BBC 6,$67,+1 */
@@ -1851,6 +1855,10 @@ pc110_mcu_init(UNUSED(const device_t *info))
                as at DAA6h and DBE1h; as dumped it calls C3C0h, the middle of
                an instruction, and the KBC ran off into RAM after a resume */
             { 0xdb40, { 0xc0, 0xc3, 0x5f, 0x64 }, 4, 0xd8 },             /* JSR $C3D8 */
+            /* wait loop after DBB1 command 12h (save state): "LDA $2F" reads
+               no SFR, so a data byte on DBB1 was never taken and IBF stayed
+               set (endless loop); the same loop at DAE2h/DB00h reads DBB1 */
+            { 0xdc00, { 0x2f, 0x80, 0xf6, 0xa5, 0x2b, 0xc9, 0x13 }, 7, 0x2b }, /* LDA $2B */
             { 0xe050, { 0xb2, 0x0e, 0x20, 0xd8, 0xc3 }, 5, 0xb0 },       /* BCS +0Eh (DBB1 cmd 20h, queue empty) */
             { 0xe0c0, { 0x00, 0x44, 0xc3, 0xc9, 0x00 }, 5, 0x20 },       /* JSR $C344 */
             { 0xe110, { 0x00, 0x00, 0x19, 0x3c, 0xb1, 0x1a }, 6, 0x3c }, /* LDM #00h,$19 */
