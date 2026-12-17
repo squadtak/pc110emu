@@ -1496,10 +1496,19 @@ mcu_load(pc110_mcu_t *m, const char *fn)
         return 0;
     n = (long) fread(&m->mem[0x8000], 1, 0x8000, f);
     fclose(f);
-    /* the dumps end at FFFDh (the BRK vector at FFFEh is not included) */
-    memmove(&m->mem[0xfffe - n], &m->mem[0x8000], n);
-    memset(&m->mem[0x8000], 0xff, 0xfffe - n - 0x8000);
-    m->rom_base = (uint16_t) (0xfffe - n) & 0xff80;
+    if ((n == 0x4000) || (n == 0x8000)) {
+        /* a whole ROM read from the chip, up to FFFFh (with the reserved
+           ROM area C000h-C07Fh / FFFEh-FFFFh of the M38223's memory map) */
+        memmove(&m->mem[0x10000 - n], &m->mem[0x8000], n);
+        memset(&m->mem[0x8000], 0xff, 0x10000 - n - 0x8000);
+        m->rom_base = (uint16_t) (0x10000 - n);
+    } else {
+        /* the old dumps end at FFFDh (FFFEh-FFFFh, reserved ROM, not
+           included; BRK uses FFDCh) */
+        memmove(&m->mem[0xfffe - n], &m->mem[0x8000], n);
+        memset(&m->mem[0x8000], 0xff, 0xfffe - n - 0x8000);
+        m->rom_base = (uint16_t) (0xfffe - n) & 0xff80;
+    }
     return 1;
 }
 
@@ -1555,9 +1564,10 @@ pc110_mcu_reset_dev(void *priv)
      (D075h), of type $C7 (73h = 9, else 8; $C7 comes from the SMM, DDEEh).
    - The first capacity ($6E, %) is looked up from the voltage (CFD7h) in a
      table per type (D019h; CF2Ah for type 8, entries "voltage, %, less":
-     78h = 0% ... A2h = 100%): the first entry whose voltage + 6 ("CLC /
-     SBC #F9h", D000h) is at or above the reading; the result is its % less
-     its third byte (0-7).
+     78h = 0% ... A2h = 100%): the first entry whose voltage + $F9 ("CLC /
+     ADC $F9", D000h; $F9 = 7, or while discharging C57Dh[power] + 1,
+     CFDFh) is at or above the reading; the result is its % less its third
+     byte (0-7). With the allowance below that is one step of slack.
    - After that the firmware counts the charge itself from the integrated
      currents (AN0 sampled 1024 times a second, D6AAh), and pulls it down
      when the voltage falls (C48Bh, tables C50Dh-C574h, the same curve):
@@ -1595,7 +1605,7 @@ static double pc110_bat_level   = 80.0; /* % */
 #define PC110_CHG_FAST  0x40   /* 1.02 A on P20 */
 #define PC110_CHG_SLOW  0x08   /* 128 mA on P21 */
 
-/* the type 8 table (power.BIN CF2Ah): voltage at each capacity */
+/* the type 8 table (power.bin CF2Ah): voltage at each capacity */
 static const uint8_t pc110_bat_v[]   = { 0x78, 0x83, 0x8c, 0x8e, 0x90, 0x92, 0x94, 0x95, 0x97, 0x99, 0x9c, 0x9f, 0xa2 };
 static const uint8_t pc110_bat_cap[] = { 0, 1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
 
@@ -1874,57 +1884,12 @@ pc110_mcu_init(UNUSED(const device_t *info))
             }
         }
     }
+    /* power.bin: the whole ROM of the real chip (C000h-FFFFh, read from a
+       real PC110 with PMCUDUMP, 2026-12-17). The earlier dump (C080h-FFFDh)
+       had 13 bytes wrong at addresses ending in 0h or 80h; the reading of
+       the real chip confirmed the 8 that were corrected here and showed 5
+       more (C600h, C900h, D000h, D280h, E500h), so nothing is patched now. */
     dev->pmcu.present = mcu_load(&dev->pmcu, "roms/machines/ibmpc110/power.bin");
-    if (dev->pmcu.present) {
-        /* power.BIN has the same kind of dump fault as kbc.bin, at addresses
-           ending in 0h, but as wrong bits rather than 00h (see
-           vm/MCU_NOTES.md). Found by tracing the code from the vectors, the
-           command table DC89h and the power-state table CD47h. */
-        static const struct {
-            uint16_t addr;
-            uint8_t  ctx[8];
-            uint8_t  nctx, fix;
-        } pmcu_fix[] = {
-            /* "LDA $6E / BEQ C300 / DEC A / STA $6E / RTS"; C301h is a
-               routine called from C4ECh, C667h, CC93h and CCE0h */
-            { 0xc300, { 0x63, 0x20, 0x52, 0xd0 }, 4, 0x60 },             /* RTS */
-            /* end of C301h (table lookup into $5B/$5C); C311h starts with PHP */
-            { 0xc310, { 0x62, 0x08, 0x20, 0x52, 0xd0 }, 5, 0x60 },       /* RTS */
-            /* "LDA $71 / STA $F7 / JSR C9ABh / BCS C9AAh" as at C98Eh, C99Fh */
-            { 0xc980, { 0x87, 0xf7, 0x20, 0xab, 0xc9, 0xb0, 0x23 }, 7, 0x85 },
-            /* MemoPad packet: the sender's count is $D8 (DC6Fh, K command) */
-            { 0xdc00, { 0xd0, 0x3c, 0x00, 0xd9 }, 4, 0xd8 },                     /* LDM #03h,$D8 */
-            /* "CMP #FFh / BEQ" must reach "LDA #00h / RTS" at E536h, not the
-               table at E539h */
-            { 0xe530, { 0x0d, 0xaa, 0xbd, 0x39, 0xe5 }, 5, 0x05 },
-            /* end of the 16-bit decrement E61Dh ("PHA / LDA,Y / SEC / SBC #1
-               / STA,Y / LDA 1,Y / SBC #0 / STA 1,Y / PLA / RTS"): E631h,
-               E651h and E669h are 32/24/16-bit adds, each ending in RTS.
-               As dumped (ADC ($18,X)) the decrement ran on into the 32-bit
-               add and put the A/D sample back on the sample counter ($5D,
-               $5F: D6BCh, D6D3h), so the current sampling never ended, the
-               main loop never found the A/D idle (C1A3h) to reload the
-               watchdog $E9 (C184h), and the PMCU reset itself about every
-               40 s, never getting to the battery capacity. */
-            { 0xe630, { 0x61, 0x18, 0x79, 0x00, 0x00 }, 5, 0x60 },       /* RTS */
-            /* state 1/3 entry E877h is state 0 entry E843h less two lines:
-               "CLB 7,$D3" ($DF is the UART transmit counter) */
-            { 0xe880, { 0xdf, 0xdf, 0x80, 0xff, 0x80 }, 5, 0xd3 },
-            /* end of the L-command pattern output E200h ("CLB 6,$BF / RTS");
-               E231h is its FFh-terminated table "00 01 03 02 00 02 00 FF"
-               (read by LDA $E231,X at E208h). As dumped (TST $00 / ORA
-               ($03,X) / JSR ($00)) the routine jumped through P0/P0D, so an
-               "L" command crashed the PMCU (found 2026-12-06). */
-            { 0xe230, { 0x64, 0x00, 0x01, 0x03, 0x02, 0x00, 0x02, 0x00 }, 8, 0x60 }, /* RTS */
-        };
-        for (unsigned i = 0; i < sizeof(pmcu_fix) / sizeof(pmcu_fix[0]); i++) {
-            if (!memcmp(&dev->pmcu.mem[pmcu_fix[i].addr], pmcu_fix[i].ctx, pmcu_fix[i].nctx)) {
-                mcu_log("power.bin: %04Xh %02Xh -> %02Xh\n", pmcu_fix[i].addr,
-                        dev->pmcu.mem[pmcu_fix[i].addr], pmcu_fix[i].fix);
-                dev->pmcu.mem[pmcu_fix[i].addr] = pmcu_fix[i].fix;
-            }
-        }
-    }
     pc110_mcu_reset_dev(dev);
     if (pc110_pmcu_kept && dev->pmcu.present && !pc110_stby_dead) {
         pc110_mcu_t m = *pc110_pmcu_kept;
