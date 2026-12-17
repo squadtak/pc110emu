@@ -1812,78 +1812,13 @@ pc110_mcu_init(UNUSED(const device_t *info))
         memcpy(dev->pmcu.adc, adc, 8);
     }
 
+    /* kbc.bin: the whole ROM of the real chip (C000h-FFFFh, read from a
+       real PC110, 2026-12-17). The earlier dump (C07Fh-FFFDh) had 26 bytes
+       wrong at addresses ending in 0h; 20 were corrected here (18 right,
+       D250h and DBD0h wrong: the chip has SEB 4,$29 and DEC $62) and 6
+       were missed (CB70h, scan-code tables E230h-E410h), so nothing is
+       patched now (see kbc/kbc_annotated.asm). */
     dev->kbc.present  = mcu_load(&dev->kbc, "roms/machines/ibmpc110/kbc.bin");
-    /* kbc.bin bytes that cannot be what the chip executes (see
-       vm/MCU_NOTES.md). Each is corrected in memory only, after checking
-       the surrounding bytes; the file is never modified.
-       - C400h A2h -> A8h: the scan-code translation reads "LDA xlat,Y /
-         ORA $4D / A2 3C 00 4D" = "LDX #3Ch; BRK"; it needs TAY (the caller,
-         C37Dh -> C386h, sends Y to the host with STY $28).
-       - C110h 00h -> 3Ch: the timer interrupt handler reads "00 75 60 3C C1
-         61 20 72 E4" = BRK; the firmware's table-jump idiom (as at D13Dh)
-         is "LDM #75h,$60 / LDM #C1h,$61 / JSR $E472". With the BRK the
-         handler returns early and the UART link to the power MCU starves. */
-    if (dev->kbc.present) {
-        /* The dump reads 00h at a number of addresses ending in 0h (00h is
-           twice as common there as at any other offset; power.BIN shows no
-           such bias). Each entry below is a reachable spot where 00h cannot
-           be right; ctx = the dumped bytes from addr on. */
-        static const struct {
-            uint16_t addr;
-            uint8_t  ctx[9];
-            uint8_t  nctx, fix;
-        } kbc_fix[] = {
-            { 0xc400, { 0xa2, 0x3c, 0x00, 0x4d }, 4, 0xa8 },
-            { 0xc110, { 0x00, 0x75, 0x60, 0x3c, 0xc1, 0x61, 0x20, 0x72, 0xe4 }, 9, 0x3c },
-            /* main loop C1F3h: a byte from a port in aux mode goes to the
-               host through the aux output routine C3B6h (keyboard bytes go
-               through C37Dh just before) */
-            { 0xc200, { 0x00, 0x80, 0xcf, 0x20, 0xe3, 0xca }, 6, 0xc3 }, /* JSR $C3B6 */
-            /* Key scan (CB1Bh): after reading the rows it releases P1 with
-               LDM #FFh,$02, but P0 with LDM #FFh,$80 (a RAM byte), so column
-               P07 stayed low while columns 8-15 were scanned and every key
-               in column 7 ghosted onto them. The other scan path (CB55h)
-               has LDM #FFh,$00. */
-            { 0xcb40, { 0x80, 0x3c, 0xff, 0x02, 0x60 }, 5, 0x00 },        /* LDM #FFh,$00 */
-            /* Commands 20h-3Fh (read KBC RAM; 20h = command byte at $40) map
-               the index with "CMP #60h / BCS / ADC #60h"; the matching write
-               path (60h-7Fh, D19Eh) has CMP #40h. With 60h the command byte
-               read returned $A0, and Easy-Setup's read-modify-write of the
-               command byte (set bit 5) cleared XLAT and the IRQ1 enable. */
-            { 0xd180, { 0x60, 0xb0, 0x02, 0x69, 0x60 }, 5, 0x40 },        /* CMP #40h */
-            { 0xd250, { 0x00, 0x29, 0x20, 0x0f, 0xc2 }, 5, 0xaf },       /* SEB 5,$29 (cf. DB67h) */
-            /* keyboard command FDh (set 3, make-only keys): like FBh (D6CAh)
-               and FCh (D6E5h) "LDM #lo,$60 / LDM #hi,$61 / LDY #cmd / BRA";
-               as dumped "SEC / ASL A / RTS" fell out of the jump table */
-            { 0xd700, { 0x38, 0x0a, 0x60, 0x3c, 0xd7, 0x61, 0xa0 }, 7, 0x3c }, /* LDM #0Ah,$60 */
-            { 0xd770, { 0x00, 0x81, 0xce, 0xa0, 0xff }, 5, 0x20 },       /* JSR $CE81 */
-            { 0xd840, { 0x00, 0xef, 0x60, 0x3c, 0xd6, 0x61 }, 6, 0x3c }, /* LDM #EFh,$60 */
-            { 0xda00, { 0x00, 0x67, 0x01, 0x8b }, 4, 0xd7 },             /* BBC 6,$67,+1 */
-            { 0xdac0, { 0x00, 0x42, 0xea, 0xea, 0x78 }, 5, 0x58 },       /* CLI before STP */
-            { 0xdbd0, { 0x00, 0x62, 0xd0, 0xe9 }, 4, 0xc4 },             /* CPY $62 */
-            /* suspend path (DBB1 commands 10h/0Ah/11h): "LDX #AAh / JSR $C3D8"
-               as at DAA6h and DBE1h; as dumped it calls C3C0h, the middle of
-               an instruction, and the KBC ran off into RAM after a resume */
-            { 0xdb40, { 0xc0, 0xc3, 0x5f, 0x64 }, 4, 0xd8 },             /* JSR $C3D8 */
-            /* wait loop after DBB1 command 12h (save state): "LDA $2F" reads
-               no SFR, so a data byte on DBB1 was never taken and IBF stayed
-               set (endless loop); the same loop at DAE2h/DB00h reads DBB1 */
-            { 0xdc00, { 0x2f, 0x80, 0xf6, 0xa5, 0x2b, 0xc9, 0x13 }, 7, 0x2b }, /* LDA $2B */
-            { 0xe050, { 0xb2, 0x0e, 0x20, 0xd8, 0xc3 }, 5, 0xb0 },       /* BCS +0Eh (DBB1 cmd 20h, queue empty) */
-            { 0xe0c0, { 0x00, 0x44, 0xc3, 0xc9, 0x00 }, 5, 0x20 },       /* JSR $C344 */
-            { 0xe110, { 0x00, 0x00, 0x19, 0x3c, 0xb1, 0x1a }, 6, 0x3c }, /* LDM #00h,$19 */
-            { 0xe170, { 0x00, 0x08, 0x3c, 0x01, 0x61, 0x80 }, 6, 0x80 }, /* BRA +8 */
-            { 0xe470, { 0x00, 0x60, 0x48, 0x8a, 0x48 }, 5, 0x68 },       /* PLA (strlen helper) */
-            { 0xe500, { 0x00, 0xa5, 0x29, 0x29, 0x0f, 0x09, 0x40 }, 7, 0x29 }, /* STA $29 */
-        };
-        for (unsigned i = 0; i < sizeof(kbc_fix) / sizeof(kbc_fix[0]); i++) {
-            if (!memcmp(&dev->kbc.mem[kbc_fix[i].addr], kbc_fix[i].ctx, kbc_fix[i].nctx)) {
-                mcu_log("kbc.bin: %04Xh %02Xh -> %02Xh\n", kbc_fix[i].addr,
-                        dev->kbc.mem[kbc_fix[i].addr], kbc_fix[i].fix);
-                dev->kbc.mem[kbc_fix[i].addr] = kbc_fix[i].fix;
-            }
-        }
-    }
     /* power.bin: the whole ROM of the real chip (C000h-FFFFh, read from a
        real PC110 with PMCUDUMP, 2026-12-17). The earlier dump (C080h-FFFDh)
        had 13 bytes wrong at addresses ending in 0h or 80h; the reading of
